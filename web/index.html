@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>File Reader</title>
+  <link rel="stylesheet" href="/reader-document.css">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/reader-editor.css">
+  <style id="reader-editor-csp" nonce="__READER_STYLE_NONCE__"></style>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="icon-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 0v6h5"/></symbol>
+    <symbol id="icon-add-file" viewBox="0 0 24 24"><path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v3m-5-8v6h5m0 4v8m-4-4h8"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="icon-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m12-9c0 5-4 7-12 7"/></symbol>
+    <symbol id="icon-reload" viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M5 9a7.5 7.5 0 0 1 13-3l2 5M4 13l2 5a7.5 7.5 0 0 0 13-3"/></symbol>
+    <symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.5" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="icon-tree-reset" viewBox="0 0 24 24"><path d="M4 5h16M4 12h10M4 19h6m7-3 3 3-3 3"/></symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7-9 9m0-7H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M10 3h4l.6 2.4 1.7 1 2.4-.7 2 3.4-1.8 1.8V13l1.8 1.8-2 3.4-2.4-.7-1.7 1L14 21h-4l-.6-2.5-1.7-1-2.4.7-2-3.4L5.1 13v-2.1L3.3 9.1l2-3.4 2.4.7 1.7-1Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24"><path d="m15 3 6 6-3 1-4 4v3l-1 1-7-7 1-1h3l4-4Zm-5.5 12.5L4 21"/></symbol>
+    <symbol id="icon-outline" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  </svg>
+  <header class="app-header">
+    <h1>File Reader</h1>
+    <button id="settings-toggle" class="quiet icon-button" type="button" aria-label="設定" title="設定" aria-controls="settings" aria-expanded="false">
+      <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
+    </button>
+  </header>
+  <main id="reader" class="reader" aria-label="File Reader">
+    <aside class="reader-sidebar" id="reader-sidebar" aria-label="フォルダーとファイル">
+      <details id="repo-picker" class="repo-picker">
+        <summary><span id="repo-label">リポジトリを選択</span><svg class="icon" aria-hidden="true"><use href="#icon-down"/></svg></summary>
+        <div class="repo-options">
+          <div id="repo-options" role="group" aria-label="登録したフォルダー"></div>
+          <button id="open-folder" class="quiet repo-option" type="button" aria-haspopup="dialog">フォルダーを開く…</button>
+        </div>
+      </details>
+      <div class="reader-shortcuts" role="group" aria-label="リポジトリの操作">
+        <button class="quiet icon-button" id="worktree-toggle" type="button" title="worktree を切り替え" aria-label="worktree を切り替え"
+                aria-controls="worktree-options" aria-expanded="false" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
+        </button>
+        <button class="quiet icon-button" id="reload-repo" type="button" title="リポジトリを再読み込み" aria-label="リポジトリを再読み込み" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-reload"/></svg>
+        </button>
+        <button class="quiet icon-button" id="reader-http" type="button" title="HTTP Delivery の管理" aria-label="HTTP Delivery の管理"
+                aria-haspopup="dialog" aria-controls="delivery-dialog" aria-expanded="false">
+          <svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg>
+          <span class="delivery-count" id="delivery-count" aria-hidden="true" hidden></span>
+        </button>
+        <button class="quiet icon-button" id="reader-new-file" type="button" title="新規ファイル…" aria-label="新規ファイル…" aria-haspopup="dialog" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-add-file"/></svg>
+        </button>
+        <button class="quiet icon-button" id="reset-tree" type="button" title="ファイルツリーをすべて折りたたむ" aria-label="ファイルツリーをすべて折りたたむ" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-tree-reset"/></svg>
+        </button>
+        <div class="repo-options" id="worktree-options" role="group" aria-label="利用できる作業版" hidden></div>
+      </div>
+      <div class="segments sidebar-mode" id="reader-sidebar-mode" role="group" aria-label="サイドバーの表示" hidden>
+        <button id="reader-show-files" type="button" aria-pressed="true">ファイル</button>
+        <button id="reader-show-history" type="button" aria-pressed="false">履歴</button>
+      </div>
+      <nav class="file-tree" id="file-tree" aria-label="ファイルツリー"></nav>
+      <section id="reader-history" class="reader-history" aria-label="Git 履歴" hidden>
+        <select id="reader-history-scope" aria-label="履歴の表示範囲">
+          <option value="repository">リポジトリ全体</option>
+          <option value="checkout">選択中の作業版</option>
+        </select>
+        <div id="reader-history-rows" class="reader-history-rows" tabindex="0"></div>
+      </section>
+      <div id="git-controls" class="sidebar-footer" hidden>
+        <button id="changes-toggle" class="quiet" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>Git の変更
+        </button>
+      </div>
+    </aside>
+    <section class="reader-main" aria-label="文書">
+      <div class="tabs-bar">
+        <button class="quiet mobile-files" id="mobile-files" type="button" aria-controls="reader-sidebar" aria-expanded="false">
+          <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>ファイル
+        </button>
+        <div class="file-tabs" id="file-tabs" role="group" aria-label="開いているファイル"></div>
+      </div>
+      <div class="reader-toolbar" id="reader-toolbar" hidden>
+        <div class="segments" aria-label="文書の表示形式" role="group">
+          <button id="show-rendered" type="button" aria-pressed="true">Rendered</button>
+          <button id="show-source" type="button" aria-pressed="false">Source</button>
+          <button id="show-editor" type="button" aria-pressed="false">Editor</button>
+        </div>
+        <div class="file-actions" role="group" aria-label="ファイルの操作">
+          <button class="quiet icon-button" id="copy-file" type="button" aria-label="ファイル全文をコピー" title="ファイル全文をコピー">
+            <svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>
+          </button>
+          <button class="quiet icon-button" id="file-http" type="button" aria-label="このファイルを HTTP Delivery で開く" title="このファイルを HTTP Delivery で開く" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg>
+          </button>
+        </div>
+        <button class="quiet icon-button outline-toggle" id="outline-toggle" type="button" aria-controls="reader-outline"
+                aria-expanded="false" aria-label="ファイル情報と目次" title="ファイル情報と目次">
+          <svg class="icon" aria-hidden="true"><use href="#icon-outline"/></svg>
+        </button>
+      </div>
+      <div class="reader-content">
+        <div class="reader-run-controls" id="reader-run-controls" hidden>
+          <button class="secondary" id="run-html" type="button">Run</button>
+        </div>
+        <div class="reader-viewport" id="reader-viewport" tabindex="0" aria-label="文書の本文">
+          <div class="empty-message">フォルダーを開いてファイルを選択してください。</div>
+        </div>
+        <div class="reader-diff-overview" id="reader-diff-overview" role="group" aria-label="Git の差分位置" hidden></div>
+      </div>
+    </section>
+    <aside class="reader-outline" id="reader-outline" aria-labelledby="outline-title" hidden>
+      <div class="outline-header">
+        <h2 id="outline-title">ファイル情報</h2>
+        <button class="quiet icon-button" id="outline-close" type="button" aria-label="ファイル情報を閉じる" title="ファイル情報を閉じる">
+          <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+        </button>
+      </div>
+      <div id="outline-body"></div>
+    </aside>
+    <div class="reader-menu" id="reader-menu" role="menu" hidden></div>
+  </main>
+
+  <main class="settings-page" id="settings" aria-labelledby="settings-title" hidden>
+    <aside class="settings-sidebar">
+      <h2 id="settings-title" tabindex="-1">設定</h2>
+      <button class="quiet" id="settings-back" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg>作業画面に戻る
+      </button>
+    </aside>
+    <form class="settings-content" id="settings-form">
+      <div class="settings-inner">
+        <section class="settings-section" aria-labelledby="settings-view-title">
+          <h2 id="settings-view-title">表示</h2>
+          <div class="settings-row">
+            <label for="settings-text-size">文字サイズ</label>
+            <select id="settings-text-size" name="textSize">
+              <option value="standard">標準</option>
+              <option value="large">大きめ</option>
+              <option value="larger">特大</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <label for="settings-format">ファイルを開くときの表示形式</label>
+            <select id="settings-format" name="format">
+              <option value="rendered">Rendered</option>
+              <option value="source">Source</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <label for="settings-frontmatter">Markdown のフロントマターを表示</label>
+            <input class="settings-switch" id="settings-frontmatter" name="showFrontmatter" type="checkbox" role="switch">
+          </div>
+          <div class="settings-row">
+            <label for="settings-outline">ファイル情報と目次を初期表示</label>
+            <input class="settings-switch" id="settings-outline" name="showOutline" type="checkbox" role="switch">
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-tree-title">
+          <h2 id="settings-tree-title">ファイルツリー</h2>
+          <div class="settings-row">
+            <label for="settings-tree-filter">一覧に表示する項目</label>
+            <select id="settings-tree-filter" name="treeFilter">
+              <option value="all">すべてのファイル</option>
+              <option value="changed">Git の変更がある項目</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <label for="settings-show-ignored">Git の無視対象を表示</label>
+            <input class="settings-switch" id="settings-show-ignored" name="showIgnored" type="checkbox" role="switch">
+          </div>
+        </section>
+        <div class="settings-footer">
+          <p id="settings-status" role="status"></p>
+          <button class="primary" id="settings-apply" type="submit">適用</button>
+        </div>
+      </div>
+    </form>
+  </main>
+  <dialog class="dialog delivery-dialog" id="delivery-dialog" aria-labelledby="delivery-title">
+    <h2 id="delivery-title">HTTP Delivery</h2>
+    <p id="delivery-status" role="status"></p>
+    <ul id="delivery-list" class="delivery-list" aria-label="配信中のファイル" hidden></ul>
+    <form method="dialog" class="dialog-actions">
+      <button type="button" class="quiet" id="delivery-stop-all" hidden>すべて停止</button>
+      <button class="secondary" id="delivery-close" autofocus>閉じる</button>
+    </form>
+  </dialog>
+  <dialog class="dialog" id="copy-dialog" aria-labelledby="copy-dialog-title">
+    <h2 id="copy-dialog-title">原文をコピー</h2>
+    <textarea id="copy-value" aria-label="コピーする原文" readonly></textarea>
+    <form method="dialog" class="dialog-actions"><button class="secondary">閉じる</button></form>
+  </dialog>
+  <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

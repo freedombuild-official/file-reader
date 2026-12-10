@@ -1,0 +1,87 @@
+/* Shared by Local Reader and standalone Markdown deliveries. */
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif;
+  font-size: 100%;
+  color: #292a34;
+  background: #fff;
+  --muted: #626575;
+  --border: #e4e5eb;
+  --panel: #f7f8fa;
+  --blue: #2d4e7d;
+}
+:root[data-text-size="large"] { font-size: 112.5%; }
+:root[data-text-size="larger"] { font-size: 125%; }
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+
+.document, .source-view {
+  --document-inset: clamp(19px, 4vw, 54px);
+  max-width: 860px;
+  margin: 0 auto;
+  padding-inline: var(--document-inset);
+}
+.document { padding-block: 34px 44px; font-size: .875rem; line-height: 1.9; }
+.document h1 { font-size: clamp(1.4375rem, 3vw, 1.875rem); line-height: 1.4; margin: 0 0 20px; letter-spacing: -.025em; }
+.document h2 { font-size: 1.125rem; line-height: 1.55; margin: 25px 0 9px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.document h3 { font-size: .9375rem; margin: 16px 0 7px; }
+.document p, .document ul { margin: 0 0 12px; }
+.document code { font-size: .9em; color: var(--blue); background: light-dark(#f1f4f9, #2c3b36); padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.document-list-line { display: block; }
+.document :is(h4, h5, h6) { font-size: .875rem; margin-top: 20px; }
+.document :is(ol, ul) { padding-left: 25px; }
+.document :is(li, p, td, th) { overflow-wrap: anywhere; }
+.document blockquote { margin: 12px 0; padding: 2px 16px; border-left: 3px solid #c6cddc; color: var(--muted); }
+.document a, .inline-file-link { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
+.inline-file-link { border: 0; background: none; padding: 0; line-height: inherit; display: inline; text-align: left; cursor: pointer; }
+.document-code { position: relative; overflow: auto; padding: 13px 16px; border: 1px solid var(--border); border-radius: 7px; background: light-dark(#f7f8fb, #202d29); line-height: 1.6; }
+.document-code code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.document-frontmatter code { white-space: break-spaces; overflow-wrap: anywhere; }
+.document-table { overflow-x: auto; max-width: 100%; margin: 14px 0; }
+.document-table table { width: max-content; min-width: 50%; max-width: 100%; border-collapse: collapse; text-align: left; }
+.document-table :is(th, td) { padding: 7px 10px; border: 1px solid var(--border); }
+.document-table th { background: var(--panel); font-weight: 600; }
+.document-table [data-align="center"] { text-align: center; }
+.document-table [data-align="right"] { text-align: right; }
+.document-literal-html { white-space: pre-wrap; }
+.document-image-label { color: var(--muted); }
+.document-image { display: inline-block; max-inline-size: 100%; vertical-align: middle; }
+.document-image img { display: block; max-inline-size: 100%; block-size: auto; }
+.document-figure { margin: 1.1em 0; }
+.document-figure .document-image { display: block; }
+.document-figure img { margin-inline: auto; }
+.document-figure figcaption { margin-block-start: .35em; color: var(--muted); text-align: center; }
+.document-embed {
+  margin: 1.1em 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+.document-post { max-inline-size: 552px; }
+.document-embed-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px; }
+.document-embed-status { color: var(--muted); }
+.document-embed-status:empty { display: none; }
+.document-embed-frame { display: block; inline-size: 100%; border: 0; background: var(--panel); }
+.document-video .document-embed-frame { aspect-ratio: 16 / 9; min-block-size: 200px; background: #000; }
+.document-video .document-embed-frame:fullscreen { inline-size: 100%; block-size: 100%; }
+.document a.document-link-preview {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+.document-link-preview:hover .document-link-title { text-decoration: underline; }
+.document-link-image {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 27rem;
+  object-fit: contain;
+  background: var(--panel);
+  border-block-end: 1px solid var(--border);
+}
+.document-link-details { display: grid; gap: .3em; padding: .85em 1.1em; line-height: 1.55; }
+.document-link-title { color: var(--blue); font-size: 1.05em; }
+.document-link-site { color: var(--muted); font-size: .86em; }
