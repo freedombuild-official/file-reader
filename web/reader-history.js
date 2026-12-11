@@ -38,6 +38,22 @@ function status(message, retry, label = "再試行") {
   return area;
 }
 
+export function renderPatch(patch, label = "コミットのファイル差分") {
+  if (patch.status !== "text") return [status(patchMessages[patch.status] || "差分を表示できません。")];
+  const code = element("pre", "diff-file");
+  code.setAttribute("aria-label", label);
+  const raw = logicalLines(patch.text);
+  const firstHunk = raw.findIndex((line) => line.startsWith("@@ "));
+  const lines = firstHunk === -1 ? raw.filter((line) => !line.startsWith("diff --git ") && !line.startsWith("index ")) :
+    raw.slice(firstHunk);
+  for (const line of lines.slice(0, patchLineLimit)) {
+    const style = line.startsWith("+") ? " added" : line.startsWith("-") ? " removed" : "";
+    code.append(element("span", "diff-line" + style, line));
+  }
+  if (lines.length <= patchLineLimit) return [code];
+  return [code, element("p", "preview-notice", "行数が多いため、先頭の5,000行を表示しています。")];
+}
+
 export function createReaderHistory(fileTree, callbacks) {
   const switcher = byId("reader-sidebar-mode");
   const filesButton = byId("reader-show-files");
@@ -173,22 +189,6 @@ export function createReaderHistory(fileTree, callbacks) {
     showHistory = active;
     syncSidebar();
     refreshVisible();
-  }
-
-  function renderPatch(patch) {
-    if (patch.status !== "text") return [status(patchMessages[patch.status] || "差分を表示できません。")];
-    const code = element("pre", "diff-file");
-    code.setAttribute("aria-label", "コミットのファイル差分");
-    const raw = logicalLines(patch.text);
-    const firstHunk = raw.findIndex((line) => line.startsWith("@@ "));
-    const lines = firstHunk === -1 ? raw.filter((line) => !line.startsWith("diff --git ") && !line.startsWith("index ")) :
-      raw.slice(firstHunk);
-    for (const line of lines.slice(0, patchLineLimit)) {
-      const style = line.startsWith("+") ? " added" : line.startsWith("-") ? " removed" : "";
-      code.append(element("span", "diff-line" + style, line));
-    }
-    if (lines.length <= patchLineLimit) return [code];
-    return [code, element("p", "preview-notice", "行数が多いため、先頭の5,000行を表示しています。")];
   }
 
   function renderDetail(state) {

@@ -82,6 +82,22 @@ export function createTreePins(tree) {
     if (frame === undefined) frame = requestAnimationFrame(refresh);
   }
 
+  function reveal(row, focus) {
+    if (!tree.clientHeight) return;
+    const top = tree.scrollTop;
+    const height = tree.clientHeight;
+    if (row.offsetTop < top + clip.offsetHeight || row.offsetTop + row.offsetHeight > top + height) {
+      const inset = Math.min(Math.floor(height / 2), Math.max(0, height - row.offsetHeight));
+      tree.scrollTop = row.offsetTop - inset;
+    }
+    const left = tree.getBoundingClientRect().left + tree.clientLeft;
+    const iconLeft = row.querySelector(".tree-item-icon").getBoundingClientRect().left;
+    const labelRight = row.querySelector(".entry-label").getBoundingClientRect().right;
+    tree.scrollLeft += Math.min(iconLeft - left, Math.max(0, labelRight - left - tree.clientWidth));
+    if (focus) row.focus({ preventScroll: true });
+    schedule();
+  }
+
   new MutationObserver(() => { rowsChanged = true; schedule(); }).observe(content,
     { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
   const resize = new ResizeObserver((entries) => {
@@ -95,5 +111,5 @@ export function createTreePins(tree) {
   resize.observe(tree);
   resize.observe(content);
   tree.addEventListener("scroll", schedule, { passive: true });
-  return content;
+  return { content, reveal };
 }

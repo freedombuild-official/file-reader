@@ -1,6 +1,7 @@
 // Includes path and file-handle checks adapted and modified from Local Reader App. See SOURCE-ORIGINS.md.
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { changed, HttpError, missing } from "./errors.js";
 import type { FileIdentity, RepositoryConfig } from "./types.js";
@@ -10,15 +11,34 @@ export type ResolvedRepoPath = { relativePath: string; realPath: string; absolut
 const protectedNames = new Set([".git", ".ssh", ".aws", ".gnupg", ".env"]);
 const windowsDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
+function invalidWindowsSegment(part: string): boolean {
+  return /[<>:"|?*]|[. ]$/u.test(part) || windowsDevice.test(part);
+}
+
 export function normalizeRelativePath(input: unknown): string {
   if (input === "" || input === ".") return "";
   if (typeof input !== "string" || input.length > 4096 || /[\\:\x00-\x1f\x7f]/u.test(input)
       || path.posix.isAbsolute(input)) throw invalidPath();
   if (input.split("/").some((part) => !part || part === "." || part === ".."
-      || (process.platform === "win32" && (/[<>|?*"]|[. ]$/u.test(part) || windowsDevice.test(part))))) {
+      || (process.platform === "win32" && invalidWindowsSegment(part)))) {
     throw invalidPath();
   }
   return input;
+}
+
+export function normalizeAbsoluteLink(input: unknown, platform = process.platform, home = homedir()): string {
+  const invalid = new HttpError(400, "リンク先の絶対パスを確認できません。", "reader_link_path");
+  if (typeof input !== "string" || input.length > 4096 || /[\x00-\x1f\x7f]/u.test(input)) throw invalid;
+  const windows = platform === "win32";
+  const expanded = input.startsWith("~/") ? home.replace(/[\\/]$/, "") + input.slice(1) : input;
+  const normalized = windows ? expanded.replaceAll("\\", "/") : expanded;
+  if (normalized.includes("//") || (windows ? !/^[a-z]:\//i.test(normalized)
+    : !normalized.startsWith("/") || normalized.includes("\\"))) throw invalid;
+
+  const rest = normalized.slice(windows ? 3 : 1).replace(/\/$/, "");
+  if (rest && rest.split("/").some((part) => !part || part === "." || part === ".."
+    || (windows && invalidWindowsSegment(part)))) throw invalid;
+  return (windows ? path.win32 : path.posix).normalize(normalized);
 }
 
 function invalidPath(): HttpError {

@@ -187,6 +187,8 @@ button.repo-option[aria-pressed="true"] { color: var(--blue); background: var(--
 .tabs-bar { min-height: 40px; }
 .reader-toolbar { min-height: 43px; gap: 8px; padding: 5px 14px; background: var(--page); }
 .file-actions { gap: 1px; }
+button.file-git-status { min-width: 0; min-height: 27px; padding: 3px 7px; color: var(--git-ink); background: var(--git-fill); font-size: .6875rem; font-weight: 650; white-space: nowrap; }
+button.file-git-status:hover:not(:disabled) { background: var(--git-fill); border-color: var(--git-stroke); }
 .outline-toggle { margin-inline-start: auto; }
 .segments { display: flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--panel); }
 .segments button { padding: 5px 10px; min-height: 27px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: .75rem; }

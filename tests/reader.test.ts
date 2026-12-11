@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { startFileReader } from "../server/app.js";
 import { HttpError } from "../server/errors.js";
-import { samePathAndHandleIdentity } from "../server/pathGuard.js";
+import { normalizeAbsoluteLink, samePathAndHandleIdentity } from "../server/pathGuard.js";
 import { fileManagerCommand } from "../server/reveal.js";
 
 type ObjectBody = Record<string, unknown>;
@@ -203,6 +203,47 @@ test("Finder and Explorer receive the absolute path as one selection argument", 
   });
 });
 
+test("absolute document links stay inside the opened roots and prefer the deepest registered folder", async () => {
+  const name = "絶対パス #2.md";
+  const notes = await realpath(path.join(plain, "pages"));
+  const plainPath = await realpath(plain);
+  const repoPath = await realpath(repository);
+  const outsidePath = await realpath(outside);
+  await writeFile(path.join(notes, name), "# 手元のリンク\n");
+  const nested = await openFolder(notes);
+  const calls = pickerCalls;
+  const route = "/api/reader-link";
+  const address = (absolute: string) => ({ ...gitCurrent, path: absolute });
+  const send = (absolute: string) => post<{ target: Address | null }>(route, address(absolute));
+
+  assert.deepEqual((await send(path.join(plainPath, "README.md"))).target, { ...current, path: "README.md" });
+  assert.deepEqual((await send(path.join(notes, name))).target, { ...nested, path: name });
+  assert.deepEqual((await post<{ target: Address }>(route, { ...current, path: path.join(repoPath, "README.md") })).target,
+    { ...gitCurrent, path: "README.md" });
+  assert.equal((await send(path.join(outsidePath, "private.txt"))).target, null);
+  assert.equal((await send(path.join(repoPath + "-other", "README.md"))).target, null);
+  await requires(await request(route, address(path.join(repoPath, ".env"))), 403, "reader_path");
+  await requires(await request(route, address(path.join(plainPath, "outside-link", "private.txt"))), 403, "reader_path");
+  await requires(await request(route, address(path.join(repoPath, "obsolete.txt"))), 404, "reader_not_found");
+  await requires(await request(route, address(notes)), 404, "reader_not_found");
+  await requires(await request(route, address(path.join(repoPath, "README.md")), { Origin: "https://example.invalid" }), 403, "reader_origin");
+  assert.equal(pickerCalls, calls);
+});
+
+test("absolute link syntax supports home paths and local Windows drives", () => {
+  assert.equal(normalizeAbsoluteLink("~/資料/guide.md", "darwin", "/Users/Fixture"), "/Users/Fixture/資料/guide.md");
+  assert.equal(normalizeAbsoluteLink("D:/Notes/guide.md", "win32", "C:\\Users\\Fixture"), "D:\\Notes\\guide.md");
+  assert.equal(normalizeAbsoluteLink("D:\\Notes\\guide.md", "win32", "C:\\Users\\Fixture"), "D:\\Notes\\guide.md");
+  assert.equal(normalizeAbsoluteLink("~/Notes/guide.md", "win32", "C:\\Users\\Fixture"), "C:\\Users\\Fixture\\Notes\\guide.md");
+  for (const invalid of ["C:relative.txt", "D:/Notes/../outside.md", "D:/Notes/NUL.txt", "D:/Notes/name. ", "D://",
+    "\\\\server\\directory\\file.md", "\\\\?\\D:\\Notes\\guide.md", "file:///D:/Notes/guide.md"]) {
+    assert.throws(() => normalizeAbsoluteLink(invalid, "win32", "C:\\Users\\Fixture"), { code: "reader_link_path" });
+  }
+  for (const invalid of ["//hostname/guide.md", "/Users/Fixture/../outside.md", "/Users/Fixture/./guide.md", "folder/guide.md"]) {
+    assert.throws(() => normalizeAbsoluteLink(invalid, "darwin", "/Users/Fixture"), { code: "reader_link_path" });
+  }
+});
+
 test("Git tree, working diff, deleted source, authorized worktree and commit history", async () => {
   const initial = await query<{ entries: { path: string; missing?: boolean }[]; changes: { path: string; kind: string }[] }>("/api/tree", gitCurrent);
   assert(initial.entries.some(({ path, missing }) => path === "obsolete.txt" && missing));
@@ -215,23 +256,36 @@ test("Git tree, working diff, deleted source, authorized worktree and commit his
   assert.match(file.source, /作業中の段落。/);
   assert.equal("patch" in file, false);
   assert.equal(file.gitDiff.hunks[0].newStart, 1);
+  const working = await query<{ patch: { status: string; text: string } }>("/api/file", { ...gitCurrent, path: "README.md", patch: 1 });
+  assert.equal(working.patch.status, "text");
+  assert.match(working.patch.text, /-新しい段落。/);
+  assert.match(working.patch.text, /\+作業中の段落。/);
   const deleted = await query<{ source: string; missing: boolean; editable: boolean }>("/api/file", { ...gitCurrent, path: "obsolete.txt" });
   assert.equal(deleted.source, "deleted reference\n");
   assert(deleted.missing && !deleted.editable);
+  const deletedPatch = await query<{ patch: { text: string } }>("/api/file", { ...gitCurrent, path: "obsolete.txt", patch: 1 });
+  assert.match(deletedPatch.patch.text, /-deleted reference/);
+  const unchanged = await query<{ patch: null }>("/api/file", { ...gitCurrent, path: ".gitignore", patch: 1 });
+  assert.equal(unchanged.patch, null);
 
   const list = await query<{ worktrees: { id: string; branch: string }[] }>("/api/worktrees", { repo: gitCurrent.repo });
   const linked = list.worktrees.find(({ branch }) => branch === "reader-check");
   assert(linked);
   const address = { repo: gitCurrent.repo, checkout: linked.id, path: "linked-only.txt" };
+  const { target: linkTarget } = await post<{ target: Address }>("/api/reader-link", {
+    ...current, path: path.join(await realpath(alternate), address.path),
+  });
+  assert.deepEqual(linkTarget, address);
   await requires(await request(url("/api/file", address)), 403, "reader_checkout");
   await requires(await request("/api/reveal", { ...address, kind: "file" }), 403, "reader_checkout");
   const selected = await post<{ pathSeparator: string }>("/api/checkout", { repo: address.repo, checkout: address.checkout });
   assert.equal(selected.pathSeparator, path.sep);
   await post("/api/reveal", { ...address, kind: "file" });
   assert.equal(revealed.at(-1), await realpath(path.join(alternate, "linked-only.txt")));
-  const added = await query<{ source: string; gitDiff: { hunks: unknown[] } }>("/api/file", address);
+  const added = await query<{ source: string; gitDiff: { hunks: unknown[] }; patch: { text: string } }>("/api/file", { ...address, patch: 1 });
   assert.equal(added.source, "linked branch");
   assert.deepEqual(added.gitDiff.hunks, [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1 }]);
+  assert.match(added.patch.text, /\+linked branch/);
 
   const history = await query<{ commits: { subject: string; entry: string }[] }>("/api/git-history", { ...gitCurrent, scope: "checkout" });
   assert.deepEqual(history.commits.map(({ subject }) => subject), ["説明を追加", "最初の資料"]);

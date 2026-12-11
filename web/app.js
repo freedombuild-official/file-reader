@@ -3,7 +3,7 @@ import { htmlPreview, markdown, sourceView } from "./reader-render.js";
 import { documentMedia } from "./reader-media.js";
 import { changeLabels, documentDiff, indexChanges } from "./reader-diff.js";
 import { createDiffOverview } from "./reader-diff-overview.js";
-import { createReaderHistory } from "./reader-history.js";
+import { createReaderHistory, renderPatch } from "./reader-history.js";
 import { createReaderEditor, prepareEdit, requestNewFile, unsavedEditor } from "./reader-editor.js";
 import { createHtmlRun } from "./reader-run.js";
 import { createTreeTooltip } from "./reader-tree-tooltip.js";
@@ -24,10 +24,16 @@ const runButton = byId("run-html");
 const outline = byId("reader-outline");
 const outlineToggle = byId("outline-toggle");
 const outlineLayout = matchMedia("(min-width: 901px)");
+const fileGitStatus = byId("file-git-status");
 const tabs = [];
 const tabViews = new WeakMap();
+const activeByCheckout = new Map();
+const checkoutByFolder = new Map();
 const expansions = new Map();
+const folderLoads = new WeakMap();
 const modes = { rendered: byId("show-rendered"), source: byId("show-source"), editor: byId("show-editor") };
+const tabSingleClickDelay = 350;
+const unregisteredLink = "リンク先は開いていないフォルダーにあります。「フォルダーを開く…」で選択してください。";
 
 let current = null;
 let active = null;
@@ -39,18 +45,20 @@ let outlineOverride;
 let deliveryBusy = false;
 let folders = [];
 let worktrees = [];
-let selection = 0;
+let navigation = 0;
+let linkAbort = null;
+let tabRevealTimer;
 let treeRefresh = 0;
-let fileRequest = 0;
+let rootTreeLoad = Promise.resolve([]);
 let choosingFolder = false;
 
 const overview = createDiffOverview(viewport, byId("reader-diff-overview"), () => viewport.focus({ preventScroll: true }));
 const runner = createHtmlRun(viewport);
-const treeRows = createTreePins(tree);
+const { content: treeRows, reveal: revealTreeRow } = createTreePins(tree);
 const dismissTreeTooltip = createTreeTooltip(tree, reader);
 const readerMenu = createReaderMenu(reader, byId("reader-menu"), report);
 const history = createReaderHistory(tree, {
-  open: () => showAuxiliary(history.detail),
+  open: () => { beginNavigation(); showAuxiliary(history.detail); },
   close: () => { if (auxiliary === history.detail) { auxiliary = null; render(); } },
 });
 history.setVisible(true);
@@ -83,11 +91,12 @@ function scopedTabs() {
 function tabView(tab) {
   const item = element("div", "tab");
   item.dataset.kind = "file";
-  const select = button("", "quiet tab-file", () => { if (tab !== active || auxiliary) activate(tab); });
+  const select = button("", "quiet tab-file", (event) => selectTab(tab, event.detail));
   const label = element("span", "tab-label");
   const pin = icon("pin", "icon tab-pin");
   const close = button("", "quiet tab-close", () => void closeTab(tab));
   function toggleFixed() {
+    beginNavigation();
     tab.fixed = !tab.fixed;
     renderTabs();
   }
@@ -147,6 +156,14 @@ function render() {
   const file = active?.file;
   const documentOpen = Boolean(file && !auxiliary);
   byId("reader-toolbar").hidden = !documentOpen;
+  const gitKind = documentOpen && file.gitDiff?.kind;
+  fileGitStatus.hidden = !gitKind;
+  if (gitKind) {
+    fileGitStatus.dataset.gitStatus = gitKind;
+    fileGitStatus.textContent = changeLabels[gitKind].label;
+    fileGitStatus.title = "このファイルの Git 差分を開く";
+    fileGitStatus.setAttribute("aria-label", fileGitStatus.title + " · " + changeLabels[gitKind].label);
+  }
   updateOutline();
   updateDeliveryButton();
   byId("reader-run-controls").hidden = !(documentOpen && file.kind === "html" && typeof file.source === "string" && !file.missing
@@ -187,7 +204,7 @@ function render() {
       rendering = new AbortController();
       const media = documentMedia((relative) => mediaURL(tab, relative), rendering.signal);
       const document = markdown(file.source, tab.path, followLink,
-        { diff, media, showFrontmatter: settings.showFrontmatter, signal: rendering.signal });
+        { diff, media, showFrontmatter: settings.showFrontmatter, signal: rendering.signal, openLocalLink: followAbsoluteLink });
       viewport.replaceChildren(document.node);
       overview.showRendered(document.node);
       headings = document.outline;
@@ -200,6 +217,7 @@ function render() {
     } else viewport.replaceChildren(notice(file.tooLarge ? "ファイルが表示上限を超えています。" : "この形式のプレビューは利用できません。"));
   }
   renderOutline(file, headings);
+  viewport.scrollTop = tab.scroll ?? 0;
 }
 
 function mediaURL(tab, relative) { return queryURL("/api/media", { ...target(tab), path: relative }); }
@@ -265,12 +283,35 @@ function applySettings(next) {
   if (previous.showIgnored !== next.showIgnored || previous.treeFilter !== next.treeFilter) void refreshTree().catch(report);
 }
 
+function beginNavigation() {
+  clearTimeout(tabRevealTimer);
+  linkAbort?.abort();
+  linkAbort = null;
+  return ++navigation;
+}
+
+function rememberScroll() {
+  if (active && !auxiliary) active.scroll = viewport.scrollTop;
+}
+
 function activate(tab) {
   readerMenu.close();
+  rememberScroll();
   active = tab;
   auxiliary = null;
-  fileRequest++;
+  if (tab) activeByCheckout.set(scopeKey(tab.context), tab);
+  else if (current) activeByCheckout.delete(scopeKey(current));
   render();
+}
+
+function selectTab(tab, clicks) {
+  if (clicks > 1) return;
+  const request = beginNavigation();
+  if (tab !== active || auxiliary) activate(tab);
+  if (tab.edit?.create || tab.file.missing) return;
+  const reveal = () => revealDocument(tab, request, true);
+  if (clicks === 0) reveal();
+  else tabRevealTimer = setTimeout(reveal, tabSingleClickDelay);
 }
 
 async function closeTab(tab) {
@@ -278,51 +319,154 @@ async function closeTab(tab) {
   const index = tabs.indexOf(tab);
   if (index < 0) return;
   tabs.splice(index, 1);
-  if (active === tab) activate(scopedTabs().at(-1) ?? null);
-  else renderTabs();
+  if (active === tab) {
+    beginNavigation();
+    activate(scopedTabs().at(-1) ?? null);
+  } else renderTabs();
 }
 
-async function openFile(relative, fragment, { newTab = false } = {}) {
+function addFileTab(context, relative, file, { newTab = false, keepTab = null } = {}) {
+  const source = file.kind === "text" || (settings.format === "source" && typeof file.source === "string");
+  const tab = { context, path: relative, file, mode: source ? "source" : "rendered", fixed: newTab };
+  const reusable = newTab ? -1 : tabs.findIndex((entry) => scopeKey(entry.context) === scopeKey(context)
+    && entry !== keepTab && !entry.fixed && !entry.preparing && !unsavedEditor(entry));
+  if (reusable < 0) tabs.push(tab);
+  else tabs.splice(reusable, 1, tab);
+  return tab;
+}
+
+async function openFile(relative, fragment, { newTab = false, reveal = false } = {}) {
   if (!current) return;
   const context = current;
-  const existing = !newTab && scopedTabs().find((tab) => tab.path === relative);
-  if (existing) activate(existing);
-  else {
-    const request = ++fileRequest;
-    const file = await api("/api/file", { query: { repo: context.repo, checkout: context.checkout, path: relative } });
-    if (context !== current || request !== fileRequest) return;
-    const source = file.kind === "text" || (settings.format === "source" && typeof file.source === "string");
-    const tab = { context, path: relative, file, mode: source ? "source" : "rendered", fixed: newTab };
-    const reusable = newTab ? -1 : tabs.findIndex((entry) => scopeKey(entry.context) === scopeKey(context)
-      && !entry.fixed && !entry.preparing && !unsavedEditor(entry));
-    if (reusable < 0) tabs.push(tab);
-    else tabs.splice(reusable, 1, tab);
-    activate(tab);
+  const request = beginNavigation();
+  let tab = !newTab && scopedTabs().find((entry) => entry.path === relative);
+  if (!tab) {
+    const file = await api("/api/file", { query: { repo: context.repo, checkout: context.checkout, path: relative } }).catch((error) => {
+      if (request === navigation) throw error;
+    });
+    if (request !== navigation) return;
+    tab = addFileTab(context, relative, file, { newTab });
   }
-  if (fragment) {
-    const heading = [...viewport.querySelectorAll("h1,h2,h3,h4,h5,h6")].find((item) => item.dataset.slug === fragment
-      || item.id === fragment || item.textContent.trim().replace(/\s+/g, "-").toLowerCase() === fragment.toLowerCase());
-    heading?.scrollIntoView({ block: "start" });
-  }
+  if (fragment && tab.file.kind === "markdown" && typeof tab.file.source === "string") tab.mode = "rendered";
+  activate(tab);
+  scrollToHeading(fragment);
   if (matchMedia("(max-width: 640px)").matches) toggleSidebar(false);
+  if (reveal) revealDocument(tab, request);
 }
 
-function followLink(relative, _pin, fragment, options) {
-  if (options?.directory) {
-    const paths = expandedPaths(current);
-    let parent = "";
-    for (const part of relative.split("/")) {
-      parent = parent ? parent + "/" + part : part;
-      paths.add(parent);
+function scrollToHeading(fragment) {
+  if (!fragment) return;
+  const heading = [...viewport.querySelectorAll("h1,h2,h3,h4,h5,h6")].find((item) => item.dataset.slug === fragment
+    || item.id === fragment || item.textContent.trim().replace(/\s+/g, "-").toLowerCase() === fragment.toLowerCase());
+  heading?.scrollIntoView({ block: "start" });
+}
+
+function revealDocument(tab, request, focus = false) {
+  void revealTreePath(tab.path, request, { focus }).catch((error) => {
+    if (request === navigation) report(error);
+  });
+}
+
+async function followLink(relative, _pin, fragment, { directory = false, absoluteFallback = false } = {}) {
+  try {
+    if (directory) {
+      const request = beginNavigation();
+      const found = await revealTreePath(relative, request, { directory: true, focus: true });
+      if (!found && request === navigation) notify(absoluteFallback ? unregisteredLink : "リンク先のフォルダーを表示できません。");
+    } else await openFile(relative, fragment, { reveal: true });
+  } catch (error) {
+    if (absoluteFallback && error.code === "reader_not_found") notify(unregisteredLink);
+    else report(error);
+  }
+}
+
+async function followAbsoluteLink(path, fragment, openRelative) {
+  const source = active;
+  if (!source || !current || auxiliary) return;
+  if (current.pathSeparator === "\\" && path.startsWith("/")) return openRelative?.();
+
+  const request = beginNavigation();
+  const controller = new AbortController();
+  linkAbort = controller;
+  const { signal } = controller;
+  try {
+    const { target: destination } = await api("/api/reader-link", { body: { ...target(source), path }, signal });
+    if (request !== navigation) return;
+    if (!destination) {
+      if (openRelative) return openRelative({ absoluteFallback: true });
+      notify(unregisteredLink);
+      return;
     }
-    void refreshTree().catch(report);
-  } else void openFile(relative, fragment).catch(report);
+
+    const sameCheckout = scopeKey(current) === scopeKey(destination);
+    let context = current;
+    let available = worktrees;
+    if (!sameCheckout) {
+      const { repo, checkout } = destination;
+      const [listed, selected] = await Promise.all([
+        api("/api/worktrees", { query: { repo }, signal }),
+        api("/api/checkout", { body: { repo, checkout }, signal }),
+      ]);
+      if (request !== navigation) return;
+      if (selected.id !== checkout || !listed.worktrees.some((entry) => entry.id === checkout && entry.location === selected.location)) {
+        throw new Error("リンク先の作業版が変わりました。");
+      }
+      available = listed.worktrees;
+      context = checkoutContext(repo, selected);
+    }
+
+    const file = await api("/api/file", { query: destination, signal });
+    if (request !== navigation) return;
+    if (file.missing || file.path !== destination.path) throw new Error("リンク先のファイルが変わりました。");
+
+    let tab = tabs.find((entry) => scopeKey(entry.context) === scopeKey(context)
+      && entry.path === file.path && !entry.edit?.create);
+    if (tab) tab.file = file;
+    else tab = addFileTab(context, file.path, file, { keepTab: source });
+    if (fragment && file.kind === "markdown" && typeof file.source === "string") tab.mode = "rendered";
+    if (sameCheckout) activate(tab);
+    else openCheckout(context, available, tab);
+    scrollToHeading(fragment);
+    if (matchMedia("(max-width: 640px)").matches) toggleSidebar(false);
+    revealDocument(tab, request);
+  } catch (error) {
+    if (request === navigation && error.name !== "AbortError") notify("リンク先を開けません。 " + errorMessage(error));
+  } finally {
+    if (linkAbort === controller) linkAbort = null;
+  }
 }
 
 function expandedPaths(context) {
   const key = scopeKey(context);
   if (!expansions.has(key)) expansions.set(key, new Set());
   return expansions.get(key);
+}
+
+async function revealTreePath(relative, request, { directory = false, focus = false } = {}) {
+  const context = current;
+  const revision = treeRefresh;
+  const valid = () => request === navigation && context === current && revision === treeRefresh;
+  if (!context || !valid()) return false;
+  history.showFiles();
+  if (focus) toggleSidebar(true);
+  await rootTreeLoad;
+  if (!valid()) return false;
+
+  const parts = relative.split("/");
+  if (!directory) parts.pop();
+  let prefix = "";
+  for (const part of parts) {
+    prefix = prefix ? prefix + "/" + part : part;
+    const folder = treeRows.querySelector('details[data-directory="' + CSS.escape(prefix) + '"]');
+    if (!folder) return false;
+    folder.open = true;
+    await folderLoads.get(folder)();
+    if (!valid()) return false;
+  }
+  const attribute = directory ? "data-path" : "data-file";
+  const row = treeRows.querySelector('.tree-entry[' + attribute + '="' + CSS.escape(relative) + '"]');
+  if (row) revealTreeRow(row, focus);
+  return Boolean(row);
 }
 
 function mark(kind) {
@@ -369,21 +513,29 @@ async function fillTree(container, relative, context, request) {
       summary.append(icon("chevron", "icon tree-chevron"));
       treeRow(summary, entry, markers.folders.get(entry.path));
       const children = element("div", "tree-children");
-      let loading = false;
+      let loading;
       let loaded = false;
       details.append(summary, children);
       details.open = expanded.has(entry.path);
+      async function loadChildren() {
+        if (loaded) return;
+        if (!loading) {
+          loading = fillTree(children, entry.path, context, request)
+            .then(() => { loaded = true; })
+            .catch((error) => {
+              if (details.isConnected && request === treeRefresh) children.replaceChildren(notice(errorMessage(error)));
+              throw error;
+            })
+            .finally(() => { loading = null; });
+        }
+        return loading;
+      }
+      folderLoads.set(details, loadChildren);
       details.addEventListener("toggle", () => {
         if (!details.isConnected || request !== treeRefresh) return;
         if (details.open) {
           expanded.add(entry.path);
-          if (!loaded && !loading) {
-            loading = true;
-            void fillTree(children, entry.path, context, request)
-              .then(() => { loaded = true; })
-              .catch((error) => children.replaceChildren(notice(errorMessage(error))))
-              .finally(() => { loading = false; });
-          }
+          void loadChildren().catch(() => {});
         } else expanded.delete(entry.path);
       });
       fragment.append(details);
@@ -401,10 +553,11 @@ async function fillTree(container, relative, context, request) {
   return data.entries;
 }
 
-async function refreshTree() {
-  if (!current) return [];
+function refreshTree() {
+  if (!current) return Promise.resolve([]);
   readerMenu.close();
-  return fillTree(treeRows, "", current, ++treeRefresh);
+  rootTreeLoad = fillTree(treeRows, "", current, ++treeRefresh);
+  return rootTreeLoad;
 }
 
 function showWorktrees(open) {
@@ -433,7 +586,7 @@ function updateRepositoryControls() {
     const item = button(checkout.label, "quiet repo-option", () => {
       showWorktrees(false);
       worktreeToggle.focus();
-      if (selected && current.checkout !== checkout.id) void switchCheckout(selected, checkout.id, ++selection).catch(report);
+      if (selected && current.checkout !== checkout.id) void switchCheckout(selected, checkout.id, beginNavigation()).catch(report);
     });
     item.title = checkout.location;
     item.setAttribute("aria-pressed", String(checkout.id === current?.checkout));
@@ -441,47 +594,59 @@ function updateRepositoryControls() {
   }));
 }
 
-async function switchCheckout(folder, id, idOfSelection, available = worktrees) {
-  const state = await api("/api/checkout", { body: { repo: folder.id, checkout: id } });
-  if (idOfSelection !== selection) return;
-  current = { repo: folder.id, checkout: id, location: state.location, pathSeparator: state.pathSeparator, label: state.label, git: state.git };
+function checkoutContext(repo, state) {
+  return { repo, checkout: state.id, location: state.location, pathSeparator: state.pathSeparator, label: state.label, git: state.git };
+}
+
+function openCheckout(context, available, tab) {
+  current = context;
+  checkoutByFolder.set(context.repo, context.checkout);
   worktrees = available;
+  const checkoutTabs = scopedTabs();
+  for (const entry of checkoutTabs) entry.context = context;
+  activate(tab ?? activeByCheckout.get(scopeKey(context)) ?? checkoutTabs.at(-1) ?? null);
   updateRepositoryControls();
-  history.setTarget(state.git ? { repo: current.repo, checkout: current.checkout } : null);
-  byId("git-controls").hidden = !state.git;
+  history.setTarget(context.git ? { repo: context.repo, checkout: context.checkout } : null);
+  byId("git-controls").hidden = !context.git;
   byId("reload-repo").disabled = false;
   byId("reset-tree").disabled = false;
   byId("reader-new-file").disabled = false;
-  activate(scopedTabs().at(-1) ?? null);
   treeRows.replaceChildren(notice("フォルダーを読み込んでいます。"));
   tree.scrollTop = tree.scrollLeft = 0;
-  const context = current;
-  const files = await refreshTree();
-  if (context !== current || active) return;
+  return refreshTree();
+}
+
+async function switchCheckout(folder, id, request, available = worktrees) {
+  const state = await api("/api/checkout", { body: { repo: folder.id, checkout: id } });
+  if (request !== navigation) return;
+  const files = await openCheckout(checkoutContext(folder.id, state), available);
+  if (request !== navigation || active) return;
   const readme = files.find((entry) => entry.kind === "file" && !entry.missing && /^readme(?:\.md|\.txt)?$/i.test(entry.name));
   if (readme) await openFile(readme.path);
 }
 
-async function selectFolder(folder, idOfSelection = ++selection) {
+async function selectFolder(folder, request = beginNavigation()) {
   const { worktrees } = await api("/api/worktrees", { query: { repo: folder.id } });
-  if (idOfSelection !== selection) return;
-  const previous = current?.repo === folder.id ? current : tabs.findLast((tab) => tab.context.repo === folder.id)?.context;
-  const checkout = worktrees.find((item) => item.id === previous?.checkout)
+  if (request !== navigation) return;
+  const previous = checkoutByFolder.get(folder.id);
+  const checkout = worktrees.find((item) => item.id === previous)
     ?? worktrees.find((item) => item.id === folder.initial) ?? worktrees[0];
   if (!checkout) throw new Error("利用できる作業版がありません。");
-  await switchCheckout(folder, checkout.id, idOfSelection, worktrees);
+  await switchCheckout(folder, checkout.id, request, worktrees);
 }
 
 function showAuxiliary(node) {
+  rememberScroll();
   auxiliary = node;
   render();
 }
 
 async function showChanges() {
   if (!current?.git) return;
+  const request = beginNavigation();
   const context = current;
   const { changes } = await api("/api/changes", { query: { repo: context.repo, checkout: context.checkout } });
-  if (current !== context) return;
+  if (request !== navigation) return;
   const view = auxiliaryHeading("Git の変更");
   const list = element("div", "diff-changes");
   for (const item of changes) {
@@ -489,6 +654,18 @@ async function showChanges() {
     list.append(select);
   }
   view.append(changes.length ? list : notice("作業版に変更はありません。"));
+  showAuxiliary(view);
+}
+
+async function showFileDiff() {
+  const tab = active;
+  if (!tab?.file.gitDiff || auxiliary) return;
+  const request = beginNavigation();
+  const { patch } = await api("/api/file", { query: { ...target(tab), patch: 1 } });
+  if (request !== navigation) return;
+  const view = auxiliaryHeading("ファイルの Git 差分");
+  view.append(element("p", "git-scope", tab.context.label + " / " + tab.path));
+  view.append(...renderPatch(patch ?? { status: "empty" }, "作業版のファイル差分"));
   showAuxiliary(view);
 }
 
@@ -503,16 +680,18 @@ function auxiliaryHeading(title) {
 async function setMode(mode) {
   const tab = active;
   if (!tab || modes[mode].disabled || modes[mode].hidden) return;
+  if (mode === "editor" && tab.preparing) return;
+  const request = beginNavigation();
   if (mode === "editor" && !tab.edit) {
-    if (tab.preparing) return;
     tab.preparing = true;
     try {
       const receipt = await prepareEdit(target(tab), false);
-      if (tab !== active) return;
+      if (request !== navigation) return;
       await editor.attach(tab, target(tab), receipt, tab.context.label, false);
     } finally { tab.preparing = false; }
   }
-  if (active !== tab) return;
+  if (request !== navigation) return;
+  rememberScroll();
   tab.mode = mode;
   auxiliary = null;
   render();
@@ -534,13 +713,14 @@ function nameDialog(context, folder, initial) {
 async function newFile(folder = active ? parent(active.path) : "") {
   const context = current;
   if (!context) return;
+  const request = beginNavigation();
   const result = await nameDialog(context, folder);
-  if (!result || current !== context) return;
+  if (!result || request !== navigation) return;
   const file = { name: filename(result.path), path: result.path, kind: "text", source: "", editable: true, lineCount: 0, byteLength: 0 };
   const tab = { context, path: result.path, mode: "editor", file, fixed: true };
   await editor.attach(tab, target(tab), result.receipt, context.label, true);
   tabs.push(tab);
-  if (current !== context) return;
+  if (request !== navigation) return;
   activate(tab);
   editor.focus();
 }
@@ -568,19 +748,20 @@ async function fileSaved(tab, address) {
 async function refreshVisible() {
   const context = current;
   if (!context) return;
+  const request = beginNavigation();
   const tab = active;
   const [refresh] = await Promise.allSettled([
     api("/api/worktrees", { query: { repo: context.repo } }),
     refreshTree().catch(report),
   ]);
-  if (context !== current) return;
+  if (request !== navigation) return;
   if (refresh.status === "fulfilled") {
     worktrees = refresh.value.worktrees;
     updateRepositoryControls();
   } else report(refresh.reason);
   if (tab && active === tab && !tab.edit?.create) {
     tab.file = await api("/api/file", { query: target(tab) });
-    if (active === tab) render();
+    if (request === navigation) { rememberScroll(); render(); }
   }
   history.setVisible(true);
 }
@@ -636,6 +817,7 @@ function setFolderPickerBusy(busy) {
 
 async function chooseFolder() {
   if (choosingFolder) return;
+  const request = beginNavigation();
   if (repoPicker.open) {
     repoPicker.open = false;
     repoPicker.querySelector("summary").focus();
@@ -645,7 +827,7 @@ async function chooseFolder() {
     const { folder } = await api("/api/folders", { body: {} });
     if (folder) {
       await loadFolders();
-      await selectFolder(folder);
+      if (request === navigation) await selectFolder(folder, request);
     }
   } catch (error) { report(error); }
   finally { setFolderPickerBusy(false); }
@@ -676,13 +858,15 @@ reader.addEventListener("keydown", (event) => {
 byId("reload-repo").addEventListener("click", () => void refreshVisible().catch(report));
 byId("reset-tree").addEventListener("click", () => {
   if (!current) return;
+  beginNavigation();
   expandedPaths(current).clear();
-  tree.scrollTop = tree.scrollLeft = 0;
   history.showFiles();
-  void refreshTree().catch(report);
+  for (const folder of treeRows.querySelectorAll("details[open]")) folder.open = false;
+  tree.scrollTop = tree.scrollLeft = 0;
 });
 byId("reader-new-file").addEventListener("click", () => void newFile().catch(report));
 byId("changes-toggle").addEventListener("click", () => void showChanges().catch(report));
+fileGitStatus.addEventListener("click", () => void showFileDiff().catch(report));
 outlineToggle.addEventListener("click", () => { outlineOverride = outline.hidden; updateOutline(); });
 byId("outline-close").addEventListener("click", () => { outlineOverride = false; updateOutline(); outlineToggle.focus(); });
 outlineLayout.addEventListener("change", () => { outlineOverride = undefined; updateOutline(); });

@@ -81,13 +81,12 @@ function renderCodeBlock(token, start, end, track) {
   return pre;
 }
 
-function resolveLink(value, fromPath) {
+function resolveLink(value, fromPath, resolveLocalPath = false) {
   if (!value) return null;
   if (/^https?:\/\//i.test(value)) {
     const url = webURL(value);
     return url ? { external: url.href } : null;
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//") || value.includes("\\")) return null;
   let path, fragment;
   const separator = value.indexOf("#");
   try {
@@ -95,6 +94,14 @@ function resolveLink(value, fromPath) {
     fragment = separator === -1 ? "" : decodeURIComponent(value.slice(separator + 1));
   } catch { return null; }
   if (separator === 0) return { fragment };
+  if (path.startsWith("//") || /[\x00-\x1f\x7f]/u.test(path)) return null;
+  const windowsDrive = /^[a-z]:[\\/]/i.test(path);
+  if (windowsDrive) return resolveLocalPath ? { localPath: path, fragment } : null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.includes("\\")) return null;
+  const posixAbsolute = path.startsWith("/") && path !== "/" && path.slice(1).replace(/\/$/, "").split("/")
+    .every((part) => part && part !== "." && part !== "..");
+  if (resolveLocalPath && path.startsWith("~/")) return { localPath: path, fragment };
+  const localPath = resolveLocalPath && posixAbsolute ? path : null;
   const parts = path.startsWith("/") ? [] : fromPath.split("/").slice(0, -1);
   for (const part of path.split("/")) {
     if (!part || part === ".") continue;
@@ -103,7 +110,7 @@ function resolveLink(value, fromPath) {
       parts.pop();
     } else parts.push(part);
   }
-  return { path: parts.join("/"), fragment, directory: path.endsWith("/") };
+  return { path: parts.join("/"), fragment, directory: path.endsWith("/"), localPath };
 }
 
 function singleHTMLElement(markup) {
@@ -117,11 +124,15 @@ function singleHTMLElement(markup) {
 }
 
 function linkElement(value, context, title) {
-  const resolved = resolveLink(value, context.path);
+  const resolved = resolveLink(value, context.path, Boolean(context.openLocalLink));
   const link = resolved?.external ? externalLink(resolved.external) :
     resolved && (!resolved.path || context.open) ? button("", "inline-file-link", () => {
-      if (resolved.path) context.open(resolved.path, false, resolved.fragment, { directory: resolved.directory });
-      else context.anchor(resolved.fragment);
+      const follow = (options) => {
+        if (resolved.path) return context.open(resolved.path, false, resolved.fragment, { directory: resolved.directory, ...options });
+        context.anchor(resolved.fragment);
+      };
+      if (resolved.localPath) context.openLocalLink(resolved.localPath, resolved.fragment, resolved.path ? follow : null);
+      else follow();
     }) : null;
   if (link && title) link.title = title;
   return link;
@@ -549,14 +560,14 @@ function renderTokens(tokens, offset, context) {
 }
 
 export function markdown(source, path, open, { diff = null, showFrontmatter = false, media = null,
-  sourceHint = true, signal } = {}) {
+  sourceHint = true, signal, openLocalLink = null } = {}) {
   const article = element("article", "document");
   const outline = [];
   const rows = [];
   const track = diff?.ranges.length || diff?.deletions.size
     ? (node, start, end = start + 1, breaks) => rows.push({ node, first: start + 1, last: end, breaks }) : null;
   const context = {
-    article, outline, path, open, media, track,
+    article, outline, path, open, media, track, openLocalLink,
     anchor(fragment) {
       const anchor = outline.find((entry) => entry.slug === fragment || entry.id === fragment);
       const node = anchor && article.querySelector("#" + anchor.id);

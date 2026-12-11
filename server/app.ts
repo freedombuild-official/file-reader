@@ -110,7 +110,7 @@ export async function startFileReader(port = 0, {
         json(response, await listFiles(checkout, relative, query.ignored === "1", query.destinations === "1"));
         return;
       case "/api/file":
-        json(response, await readDocument(checkout, relative));
+        json(response, await readDocument(checkout, relative, query.patch === "1"));
         return;
       case "/api/changes":
         json(response, { changes: checkout.git ? await workingChanges(repo) : [] });
@@ -153,6 +153,7 @@ export async function startFileReader(port = 0, {
       return;
     }
     if (route === "/api/checkout") { json(response, await folders.select(target(data))); return; }
+    if (route === "/api/reader-link") { json(response, await folders.resolveLink(target(data), data.path)); return; }
     if (route === "/api/settings") { json(response, await settings.update(data)); return; }
     if (route === "/api/delivery-stop") {
       if (data.all === true) { await deliveries.stopAll(); json(response, { stopped: true }); }

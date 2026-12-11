@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { access, lstat } from "node:fs/promises";
 import path from "node:path";
 import { changed, HttpError, missing } from "./errors.js";
 import { gitCommon, gitWorktrees } from "./git.js";
-import { assertRepository, identityKey, openRepository } from "./pathGuard.js";
+import { assertRepository, identityKey, isInsideRoot, normalizeAbsoluteLink, openRepository, resolveRepoPath } from "./pathGuard.js";
 import type { RepositoryConfig, TargetRequest } from "./types.js";
 
 export type Checkout = { id: string; branch: string | null; repository: RepositoryConfig; git: boolean };
@@ -55,7 +57,7 @@ export class Folders {
     return folder;
   }
 
-  private async discover(folder: Folder): Promise<Checkout[]> {
+  private async discover(folder: Folder, linkPath?: string): Promise<Checkout[]> {
     await assertRepository(folder.repository);
     if (!folder.common) return [{ id: folder.initial, branch: null, repository: folder.repository, git: false }];
     if (await gitCommon(folder.repository) !== folder.common) throw changed();
@@ -63,6 +65,7 @@ export class Folders {
     const discovered: Checkout[] = [];
     const candidates = await gitWorktrees(folder.repository);
     for (const candidate of candidates) {
+      if (linkPath && !isInsideRoot(candidate.location, linkPath)) continue;
       try {
         const repo = await openRepository(candidate.location);
         if (await gitCommon(repo) === folder.common) {
@@ -75,6 +78,33 @@ export class Folders {
 
   async worktrees(repo: string) {
     return { worktrees: (await this.discover(this.folder(repo))).map(describe) };
+  }
+
+  async resolveLink(source: TargetRequest, input: unknown) {
+    const absolute = normalizeAbsoluteLink(input);
+    await this.checkout(source);
+    const candidates = (await Promise.all([...this.folders.values()].map(async (folder) => {
+      const checkouts = await this.discover(folder, absolute).catch((error) => {
+        if (isInsideRoot(folder.repository.root, absolute)
+          || [...folder.selected.values()].some(({ repository }) => isInsideRoot(repository.root, absolute))) throw error;
+        return [];
+      });
+      return checkouts.filter(({ repository }) => isInsideRoot(repository.root, absolute))
+        .map((checkout) => ({ repo: folder.id, checkout }));
+    }))).flat();
+    candidates.sort((left, right) => right.checkout.repository.root.length - left.checkout.repository.root.length
+      || Number(right.repo === source.repo) - Number(left.repo === source.repo));
+
+    const match = candidates[0];
+    if (!match) return { target: null };
+    const { checkout, repo } = match;
+    const relative = path.relative(checkout.repository.root, absolute).split(path.sep).join("/");
+    const file = await resolveRepoPath(checkout.repository, relative);
+    if (!(await lstat(file.realPath)).isFile()) throw missing();
+    await access(file.realPath, constants.R_OK).catch(() => {
+      throw new HttpError(403, "リンク先のファイルを読み取れません。", "reader_link_read");
+    });
+    return { target: { repo, checkout: checkout.id, path: relative } };
   }
 
   async select(target: TargetRequest) {

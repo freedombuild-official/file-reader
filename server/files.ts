@@ -7,7 +7,7 @@ import { changed, HttpError, missing } from "./errors.js";
 import { gitIgnoredPaths, previousText, workingChanges, workingPatch } from "./git.js";
 import { identityKey, isExcludedPath, normalizeRelativePath, readGuardedRepoFile, resolveRepoPath, sameIdentity } from "./pathGuard.js";
 import type { Checkout } from "./folders.js";
-import type { RepositoryConfig } from "./types.js";
+import type { FileChange, RepositoryConfig } from "./types.js";
 
 export const textLimit = 4 * 1024 * 1024;
 export const mediaLimit = 64 * 1024 * 1024;
@@ -134,7 +134,7 @@ export async function listFiles(checkout: Checkout, relative: string, showIgnore
   return { entries: visible, changes, truncated };
 }
 
-export async function readDocument(checkout: Checkout, relative: string) {
+export async function readDocument(checkout: Checkout, relative: string, includePatch = false) {
   const repo = checkout.repository;
   const changes = checkout.git ? await workingChanges(repo) : [];
   const modification = changes.find((change) => change.path === relative);
@@ -173,7 +173,21 @@ export async function readDocument(checkout: Checkout, relative: string) {
   return { path: relative, name: path.posix.basename(relative), kind, mediaType: type, source, editable, lineCount,
     byteLength: size, missing: !resolved, modifiedAt: info ? new Date(Number(info.mtimeMs)).toISOString() : null,
     gitDiff: modification ? { kind: modification.kind, hunks } : null,
-    tooLarge: size !== null && size > (type ? mediaLimit : textLimit) };
+    tooLarge: size !== null && size > (type ? mediaLimit : textLimit),
+    ...(includePatch ? { patch: modification ? displayPatch(modification, patch, source, lineCount, size) : null } : {}) };
+}
+
+function displayPatch(change: FileChange, patch: string | null, source: string | null, lineCount: number, size: number | null) {
+  if (patch === null) return { status: "limit" };
+  if (patch) return /\nBinary files /.test(patch) ? { status: "binary" } : { status: "text", text: patch };
+  if (change.kind !== "added" || source === "") return { status: "empty" };
+  if (size !== null && size > textLimit) return { status: "limit" };
+  if (source === null) return { status: "binary" };
+
+  const header = `--- /dev/null\n+++ ${change.path}\n@@ -0,0 +1,${lineCount} @@\n`;
+  if (Buffer.byteLength(header) + Buffer.byteLength(source) + lineCount > textLimit) return { status: "limit" };
+  const lines = source.replace(/\r?\n$/, "").split(/\r?\n/);
+  return { status: "text", text: header + lines.map((line) => "+" + line).join("\n") };
 }
 
 async function readWorkingPatch(repo: RepositoryConfig, relative: string) {

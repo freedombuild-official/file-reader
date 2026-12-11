@@ -161,14 +161,18 @@ const pickerTimeout = nativePicker ? 180_000 : 15_000;
 const temp = await mkdtemp(path.join(os.tmpdir(), "file-reader-browser-"));
 const repo = path.join(temp, "Documents");
 const linked = path.join(temp, "Linked");
+const otherRepo = path.join(temp, "Reference Repository");
+const otherFile = "notes/Team #2.md";
+const linkIndex = "links.md";
 let app, browser, cdp, exited;
 try {
   await mkdir(repo);
-  function git(...args) {
-    return execFileSync("git", ["-C", repo, "-c", "user.name=Browser Fixture", "-c", "user.email=fixture@example.invalid", ...args],
+  function gitAt(root, ...args) {
+    return execFileSync("git", ["-C", root, "-c", "user.name=Browser Fixture", "-c", "user.email=fixture@example.invalid", ...args],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
         env: { ...process.env, GIT_CONFIG_SYSTEM: os.devNull, GIT_CONFIG_GLOBAL: os.devNull } }).trim();
   }
+  const git = (...args) => gitAt(repo, ...args);
 
   const original = "---\nreview: fixture\n---\n# 設計メモ\n\n## 確認事項\n\nファイルと Git の変更を同じ画面で確認する。\n\n![図](figure.svg)\n";
   const readme = path.join(repo, "README.md");
@@ -197,6 +201,30 @@ try {
 
   const revealed = [];
   const repoRoot = await realpath(repo);
+  if (!nativePicker) {
+    await mkdir(path.join(otherRepo, "notes"), { recursive: true });
+    await writeFile(path.join(otherRepo, otherFile), ["# 参照資料", ...Array(32).fill("あらかじめ記載した情報。"),
+      "## 移動先", ...Array(24).fill("見出し以降の本文。")].join("\n\n"));
+    gitAt(otherRepo, "init", "--initial-branch=main");
+    gitAt(otherRepo, "add", "--all");
+    gitAt(otherRepo, "commit", "-m", "別のリポジトリの資料");
+    const otherRoot = await realpath(otherRepo);
+    const destination = path.join(otherRoot, otherFile);
+    const link = (absolute) => absolute.split(path.sep).map(encodeURIComponent).join("/");
+    if (process.platform !== "win32") {
+      const decoy = path.join(repo, destination.slice(path.parse(destination).root.length));
+      await mkdir(path.dirname(decoy), { recursive: true });
+      await writeFile(decoy, "# ルート相対の同名ファイル\n");
+    }
+    await writeFile(path.join(repo, linkIndex), [
+      "# 資料リンク",
+      "[別リポジトリへ](" + link(destination) + "#移動先)",
+      "[未登録の場所へ](" + link(path.join(await realpath(temp), "Unopened", "outside.md")) + ")",
+      "[消失したファイルへ](" + link(path.join(otherRoot, "missing.md")) + ")",
+      "[ルート相対の資料へ](/docs/notes.md)",
+      "[関連する作業版へ](" + link(path.join(await realpath(linked), "linked.txt")) + ")",
+    ].join("\n\n"));
+  }
   const selections = [repo, null, path.join(temp, "Unavailable folder")];
   app = await startFileReader(0, {
     settingsFile: path.join(temp, "settings", "settings.json"),
@@ -300,7 +328,7 @@ try {
     + "const b=ids.map(id=>document.getElementById(id).getBoundingClientRect()); "
     + "return b.every((r,i)=>Math.abs(r.top-b[0].top)<4&&(!i||r.x>b[i-1].x)) && "
     + "b[3].right > document.querySelector('.reader-toolbar').getBoundingClientRect().right-20 "
-    + "&& !document.getElementById('reader-outline').hidden && !document.getElementById('file-git-status'); })()", "document toolbar and visible file information");
+    + "&& !document.getElementById('reader-outline').hidden && document.getElementById('file-git-status').hidden; })()", "document toolbar and visible file information");
   await click(folderRow);
   await waitFor("(() => { const selectors=['[data-directory=docs] > summary .git-marker','[data-file=\"docs/notes.md\"] .git-marker','[data-file=\"added.txt\"] .git-marker']; "
     + "const marks=selectors.map(s=>document.querySelector(s)?.getBoundingClientRect()); const tree=document.querySelector('#file-tree').getBoundingClientRect(); "
@@ -324,9 +352,35 @@ try {
   await screenshot(process.env.FILE_READER_TREE_SCREENSHOT);
   await userClick('.tree-pins-track [data-path="docs/archive"]');
   await waitFor("Math.abs(" + dom("#file-tree") + ".scrollTop - " + dom(archiveRow) + ".offsetTop) <= 1", "pinned folder jumps to its tree row");
+  await cdp.eval(`window.savedFetch = window.fetch.bind(window);
+    window.treeRequests = 0;
+    window.fetch = (url, options) => {
+      if (new URL(url, location.origin).pathname === "/api/tree") window.treeRequests++;
+      return window.savedFetch(url, options);
+    };`);
   await click("#reset-tree");
   await waitFor("!document.querySelector('#file-tree details[open]')", "collapse the entire file tree");
   await waitFor(dom(".tree-pins") + "?.hidden && " + dom("#file-tree") + ".scrollLeft === 0", "collapse clears directory pins and horizontal scroll");
+  assert.equal(await cdp.eval("window.treeRequests"), 0, "collapse leaves the folder listings in the browser");
+  await cdp.eval("window.fetch = window.savedFetch");
+
+  await click(folderRow);
+  await click(archiveRow);
+  const deepFile = "docs/archive/guide-44.md";
+  const deepTab = '.tab[data-path="' + deepFile + '"]';
+  await click(treeFile(deepFile));
+  await waitFor(dom(deepTab + ".active") + " !== null", "open a nested document");
+  await click("#reset-tree");
+  await userClick(deepTab + " .tab-file", "left", 2);
+  await waitFor(dom(deepTab + ".fixed") + " !== null", "double-click pins the nested document");
+  await sleep(420);
+  assert(await cdp.eval("!document.querySelector('#file-tree details[open]')"), "pinning leaves the tree folded");
+  await userClick(deepTab + " .tab-file");
+  await waitFor("(() => { const row = " + dom(treeFile(deepFile)) + "; const tree = " + dom("#file-tree") + "; "
+    + "return document.activeElement === row && tree.scrollTop > 0 && row.getBoundingClientRect().bottom <= tree.getBoundingClientRect().bottom; })()",
+  "selecting a tab expands its ancestors and reveals its row");
+  await click(deepTab + " .tab-close");
+  await click("#reset-tree");
   await writeFile(path.join(repo, "reloaded.txt"), "repo reload fixture\n");
   await click("#reload-repo");
   await waitFor(dom(treeFile("reloaded.txt")) + " !== null && " + shown("設計メモ"), "repo reload and current document");
@@ -461,6 +515,10 @@ try {
   await waitFor(dom(".reader-merge-dialog[open]") + "?.textContent.includes('外部で更新')", "compare view");
   await waitFor(dom(".reader-merge-dialog[open]") + "?.textContent.includes('残す下書き')", "the preserved draft");
   await cdp.eval("[...document.querySelectorAll('.reader-merge-dialog button')].find(b => b.textContent === '編集に戻る').click()");
+  await click("#file-git-status");
+  await waitFor(shown("ファイルの Git 差分") + " && " + shown("+# 外部で更新した内容"), "file toolbar shows the saved change against HEAD");
+  await click(".git-view .reader-commit-heading button");
+  await waitFor(content("残す下書き"), "returning from file diff restores the Editor draft");
 
   await contextMenu(folderRow, menuThird.directory);
   await menuAction("新規ファイルを作成");
@@ -528,6 +586,81 @@ try {
   await waitFor(dom(treeFile("linked.txt")) + " !== window.worktreeRowBeforeSave", "tree refreshed after saving the worktree file");
   await assert.rejects(access(path.join(repo, "linked.txt")), { code: "ENOENT" });
   if (nativePicker) console.log("PASS: worktree switch, Editor and save after native folder selection");
+
+  if (!nativePicker) {
+    const selectFolder = async (label) => {
+      await click("#repo-picker > summary");
+      await cdp.eval("[...document.querySelectorAll('#repo-options button')].find(b => b.textContent === " + j(label) + ").click()");
+      await waitFor(dom("#repo-label") + "?.textContent === " + j(label), "select " + label);
+    };
+    const followLink = async (label) => {
+      const control = "[...document.querySelectorAll('.document .inline-file-link')].find(b => b.textContent === " + j(label) + ")";
+      await waitFor("Boolean(" + control + ")", "link " + label);
+      await cdp.eval(control + ".click()");
+    };
+    const writeDraft = async (text) => {
+      await click("#show-editor");
+      await waitFor(dom(".cm-content") + " !== null", "open Editor");
+      await cdp.eval(dom(".cm-content") + ".focus(); document.execCommand('selectAll')");
+      await cdp.send("Input.insertText", { text });
+      await waitFor(content(text.trim()), "edit " + text.trim());
+    };
+
+    await click("#worktree-toggle");
+    await cdp.eval("[...document.querySelectorAll('#worktree-options button')].find(b => b.textContent === 'main').click()");
+    await click(treeFile(linkIndex));
+    await writeDraft("元の下書き\n");
+    await click("#show-rendered");
+    await followLink("未登録の場所へ");
+    await waitFor(dom("#feedback:not([hidden])") + "?.textContent.includes('フォルダーを開く…') && " + shown("資料リンク"), "an unopened folder leaves the source visible");
+    await followLink("ルート相対の資料へ");
+    await waitFor(shown("深い場所の変更"), "root-relative link falls back to the current checkout");
+    await click('.tab[data-path="' + linkIndex + '"] .tab-file');
+
+    selections.push(otherRepo);
+    await click("#repo-picker > summary");
+    await click("#open-folder");
+    await waitFor(dom("#repo-label") + "?.textContent === 'Reference Repository'", "open the other repository with the folder picker");
+    await click('[data-directory="notes"] > summary');
+    await click(treeFile(otherFile));
+    await writeDraft("リンク先の下書き\n");
+    await selectFolder("Documents");
+    await waitFor(shown("資料リンク"), "return to the source checkout");
+    await followLink("消失したファイルへ");
+    await waitFor(dom("#feedback:not([hidden])") + "?.textContent.includes('リンク先を開けません') && " + shown("資料リンク"),
+      "a missing target leaves the source and checkout visible");
+
+    await cdp.eval(`window.fetch = async (resource, options) => {
+      const url = new URL(resource, location.origin);
+      const response = await window.savedFetch(resource, options);
+      if (url.pathname === "/api/file" && url.searchParams.get("path") === ${j(otherFile)}) {
+        await new Promise(resolve => { window.releaseFileReaderResponse = resolve; });
+      }
+      return response;
+    };`);
+    await followLink("別リポジトリへ");
+    await waitFor("typeof window.releaseFileReaderResponse === 'function' && " + shown("資料リンク"), "wait for the linked file before switching");
+    await followLink("ルート相対の資料へ");
+    await waitFor(shown("深い場所の変更"), "newer navigation wins");
+    await cdp.eval("window.fetch = window.savedFetch; window.releaseFileReaderResponse()");
+    await click('.tab[data-path="' + linkIndex + '"] .tab-file');
+    await followLink("別リポジトリへ");
+    await waitFor(dom("#repo-label") + "?.textContent === 'Reference Repository' && " + shown("参照資料"), "absolute link opens the registered repository before any root-relative match");
+    await waitFor("(() => { const target = document.querySelector('.document h2'); const view = document.querySelector('#reader-viewport'); "
+      + "return target?.textContent === '移動先' && view.scrollTop > 0 && target.getBoundingClientRect().top >= view.getBoundingClientRect().top - 2 "
+      + "&& target.getBoundingClientRect().top < view.getBoundingClientRect().top + 80; })()", "navigate to the heading in the other repository");
+    await click("#show-editor");
+    await waitFor(content("リンク先の下書き"), "linked repository draft survived");
+    await selectFolder("Documents");
+    await click("#show-editor");
+    await waitFor(content("元の下書き"), "source draft survived navigation");
+    await click("#show-rendered");
+    await followLink("関連する作業版へ");
+    await waitFor(shown("worktree save fixture") + " && " + dom("#worktree-toggle") + "?.title.includes('browser-check') && "
+      + dom(treeFile("linked.txt")) + "?.getAttribute('aria-current') === 'true'", "absolute link opens an authorized worktree and loads its tree");
+    console.log("PASS: Chromium absolute links, registered repositories, root-relative fallback, heading navigation and preserved drafts");
+  }
+  assert.deepEqual(cdp.exceptions, [], "uncaught browser exceptions");
   console.log("PASS: Chromium toolbars, left Git marks, horizontal scroll, pinned directories and tabs, context menus, reveal, collapse, copy, HTTP Delivery, settings, keyboard save, conflict comparison, contextual creation, HTML Run, media, history and linked worktree");
 } catch (error) {
   const view = await cdp?.eval("({title: document.title, folderPickerBusy: document.querySelector('#open-folder')?.disabled, " +

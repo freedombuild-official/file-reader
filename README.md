@@ -1,6 +1,6 @@
 # File Reader
 
-File Reader opens local folders and Git worktrees in your browser. Read Markdown and HTML, inspect a file or a commit diff, and edit the original while you have the document open. The preview and editor are derived from KHA Local Reader.
+File Reader opens local folders and Git worktrees in your browser. Read Markdown and HTML, inspect a file or a commit diff, and edit the original while you have the document open.
 
 ## Run locally
 
@@ -16,15 +16,18 @@ Open the loopback URL printed in your terminal. Choose **フォルダーを開�
 
 ## Read and edit
 
-- The controls below the repository dropdown switch worktrees, reload the repository, manage HTTP Delivery and create files. The rightmost button collapses the entire tree.
+- The controls below the repository dropdown switch worktrees, reload the repository, manage HTTP Delivery and create files. The rightmost button collapses the tree and resets its scroll position.
 - Git change marks appear in the left gutter. Scroll horizontally to read long names. As you scroll down, ancestor directories stay at the top of the tree. Select **履歴** to open a commit and inspect its changed files.
 - Right-click a tree item or document tab, or use a two-finger tap on macOS, to copy its absolute or relative path. The menu can also create a file inside a directory or open a file in a new tab. **保存場所を表示** selects the item in Finder on macOS or File Explorer on Windows.
-- Clicking a file in the tree opens it in a preview tab. Double-click a tab to toggle its pin. Pinned tabs and unsaved drafts stay available while you browse other files.
+- Clicking a file in the tree opens it in a preview tab. Select a document tab to reveal its file in the tree, or double-click to toggle its pin. Pinned tabs and unsaved drafts stay available while you browse other files.
 - Use Rendered for Markdown, HTML and media previews, or Source for the original text. Run starts the saved HTML in a separate read-only local origin. Its relative assets come from the selected worktree.
+- A changed document has a Git button in its toolbar. It opens that file's diff against the current worktree's HEAD. **文書に戻る** returns to the document and any unsaved draft.
 - Use the copy icon to copy the whole saved text file. The menu icon at the far right of the document toolbar opens and closes file information and the table of contents.
 - Editor supports UTF-8 text up to 4 MiB. **新規ファイル…** chooses a destination and opens a draft. Save with the **保存** button, Command+S on macOS or Ctrl+S on Windows.
 - Saving preserves the existing UTF-8 BOM and LF or CRLF convention and preserves file permissions on macOS. An external change keeps the draft available in **最新版と比較**. New directories and files are created on the first save.
 - Folder selections, tabs and drafts live in the running session. The file boundary excludes symbolic links, junctions and protected entries such as Git metadata and common credential files.
+
+In Rendered Markdown, an absolute path or a path starting with `~/` can open a file in a folder you have already opened or one of its linked worktrees. On Windows, use a drive letter for absolute paths. A link such as `/docs/guide.md` can also refer to the current worktree's root. Use `#heading` to jump to a heading in the destination document. For a folder outside the current session, File Reader keeps the current document open and prompts you to use **フォルダーを開く…**.
 
 ## HTTP Delivery
 
