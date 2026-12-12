@@ -295,6 +295,8 @@ button.file-git-status:hover:not(:disabled) { background: var(--git-fill); borde
 .settings-section h2 { font-size: 1.1875rem; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 50px; border-bottom: 1px solid var(--border); }
 .settings-row label { font-weight: 550; }
+#external-notice { margin: 5px 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+.settings-row:has(#external-notice) { padding-block: 12px; }
 .settings-row select { min-width: 130px; max-width: 55%; }
 .settings-switch { appearance: none; position: relative; margin: 0; padding: 0; width: 36px; height: 21px; flex: none; border: 1px solid var(--border); border-radius: 11px; background: var(--hover); cursor: pointer; }
 .settings-switch::before { content: ""; position: absolute; inset: 2px auto auto 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #23223942; }

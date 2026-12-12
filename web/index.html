@@ -164,6 +164,13 @@
             <input class="settings-switch" id="settings-frontmatter" name="showFrontmatter" type="checkbox" role="switch">
           </div>
           <div class="settings-row">
+            <div>
+              <label for="settings-external">外部コンテンツのプレビュー</label>
+              <p id="external-notice">Markdown のリンクカード、外部画像、SNS 投稿、YouTube 動画を表示します。リンク先や各サービスへ通信し、IP アドレスやリンクのクエリが伝わることがあります。</p>
+            </div>
+            <input class="settings-switch" id="settings-external" name="externalPreviews" type="checkbox" role="switch" aria-describedby="external-notice">
+          </div>
+          <div class="settings-row">
             <label for="settings-outline">ファイル情報と目次を初期表示</label>
             <input class="settings-switch" id="settings-outline" name="showOutline" type="checkbox" role="switch">
           </div>

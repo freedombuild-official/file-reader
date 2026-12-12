@@ -6,6 +6,7 @@
     "rootDir": ".",
     "outDir": "dist",
     "strict": true,
+    "allowJs": true,
     "noEmitOnError": true,
     "forceConsistentCasingInFileNames": true,
     "types": ["node"]

@@ -40,7 +40,7 @@ let active = null;
 let auxiliary = null;
 let rendering = null;
 let runningHTML = false;
-let settings = { format: "rendered", treeFilter: "all", showIgnored: false, showFrontmatter: false, showOutline: true };
+let settings = { externalPreviews: false, format: "rendered", treeFilter: "all", showIgnored: false, showFrontmatter: false, showOutline: true };
 let outlineOverride;
 let deliveryBusy = false;
 let folders = [];
@@ -202,7 +202,9 @@ function render() {
       overview.showSource(source);
     } else if (file.kind === "markdown" && typeof file.source === "string") {
       rendering = new AbortController();
-      const media = documentMedia((relative) => mediaURL(tab, relative), rendering.signal);
+      const media = documentMedia((relative) => mediaURL(tab, relative), rendering.signal,
+        settings.externalPreviews ? (kind, reference, signal) =>
+          api("/api/external-preview", { body: { kind, reference }, signal }) : null);
       const document = markdown(file.source, tab.path, followLink,
         { diff, media, showFrontmatter: settings.showFrontmatter, signal: rendering.signal, openLocalLink: followAbsoluteLink });
       viewport.replaceChildren(document.node);
@@ -279,7 +281,11 @@ function applySettings(next) {
   document.documentElement.dataset.textSize = next.textSize;
   if (previous.showOutline !== next.showOutline) outlineOverride = undefined;
   updateOutline();
-  if (previous.showFrontmatter !== next.showFrontmatter && active?.file.kind === "markdown" && active.mode === "rendered") render();
+  if ((previous.showFrontmatter !== next.showFrontmatter || previous.externalPreviews !== next.externalPreviews)
+      && active?.file?.kind === "markdown" && active.mode === "rendered" && !auxiliary) {
+    rememberScroll();
+    render();
+  }
   if (previous.showIgnored !== next.showIgnored || previous.treeFilter !== next.treeFilter) void refreshTree().catch(report);
 }
 
@@ -901,7 +907,10 @@ window.addEventListener("keydown", (event) => {
 window.addEventListener("beforeunload", (event) => {
   if (tabs.some(unsavedEditor)) { event.preventDefault(); event.returnValue = true; }
 });
-window.addEventListener("pagehide", () => runner.clear(true));
+window.addEventListener("pagehide", () => { rendering?.abort(); runner.clear(true); });
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void preferences.load().then(render).catch(report);
+});
 render();
 void delivery.refresh();
 Promise.all([preferences.load().catch(report), loadFolders()])

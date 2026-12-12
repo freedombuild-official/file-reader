@@ -8,6 +8,8 @@ export function createReaderSettings(onApply) {
   const status = byId("settings-status");
   const fields = [...form.querySelectorAll("select, input")];
   let current;
+  const updates = new BroadcastChannel("reader-settings");
+  updates.onmessage = () => { void load().catch(() => status.textContent = "設定を再読み込みしてください。"); };
 
   function fill() {
     for (const field of fields) {
@@ -43,6 +45,7 @@ export function createReaderSettings(onApply) {
     try {
       current = await api("/api/settings", { body });
       onApply(current);
+      updates.postMessage("applied");
       status.textContent = "適用済み";
     } catch (error) {
       status.textContent = errorMessage(error);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Readable } from "node:stream";
 import path from "node:path";
 import os from "node:os";
 import { startFileReader } from "../dist/server/app.js";
@@ -177,6 +178,19 @@ try {
   const original = "---\nreview: fixture\n---\n# 設計メモ\n\n## 確認事項\n\nファイルと Git の変更を同じ画面で確認する。\n\n![図](figure.svg)\n";
   const readme = path.join(repo, "README.md");
   await writeFile(readme, original);
+  const example = [
+    "# External media", "[Card](https://sample.example.org/article#section)",
+    "[No metadata](https://sample.example.org/plain)", "![preview](https://sample.example.org/photo.png)",
+    "Text [inline](https://sample.example.org/inline) stays here.",
+    "`https://sample.example.org/code`", "~~~\nhttps://sample.example.org/fenced\n~~~",
+    '<iframe src="https://www.youtube.com/embed/M7lc1UVf-VE?start=42&autoplay=1" onload="window.injection=true"></iframe>',
+    "> Quote [X](https://x.com/test/status/45) [same](https://twitter.com/test/status/45)",
+    "https://bsky.app/profile/test.example.org/post/3jzn6g7ixgq2y",
+    '<iframe src="https://unrelated.example.org/"></iframe>',
+    ...Array.from({ length: 95 }, (_, i) => "Long document " + i), "https://sample.example.org/lazy",
+  ].join("\n\n");
+  await writeFile(path.join(repo, "media.md"), example);
+  const requests = [];
   await writeFile(path.join(repo, "preview.html"), '<p id="preview-result">待機中</p><script src="/preview.js"></script>');
   await writeFile(path.join(repo, "preview.js"), 'document.querySelector("#preview-result").textContent = "ローカル資材を読み込みました";');
   await writeFile(path.join(repo, "figure.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>');
@@ -228,6 +242,19 @@ try {
   const selections = [repo, null, path.join(temp, "Unavailable folder")];
   app = await startFileReader(0, {
     settingsFile: path.join(temp, "settings", "settings.json"),
+    transport: {
+      addresses: async () => ["93.184.216.34"],
+      connect: async (url) => {
+        requests.push(url.pathname);
+        const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+pGVMAAAAASUVORK5CYII=", "base64");
+        const [data, type] = url.pathname === "/photo.png" ? [png, "image/png"]
+          : url.hostname === "public.api.bsky.app" ? ['{"did":"did:plc:vjug55kidv6sye7ykr5faxxn"}', "application/json"]
+          : [url.pathname === "/plain" ? "<title>Plain</title>" :
+            '<meta property="og:title" content="&lt;b&gt;Test&lt;/b&gt;"><meta property="og:site_name" content="Example">'
+            + '<meta property="og:image" content="/photo.png">', "text/html"];
+        return Object.assign(Readable.from([Buffer.from(data)]), { statusCode: 200, headers: { "content-type": type } });
+      },
+    },
     showLocation: async (location) => { revealed.push(location); },
     pickFolder: nativePicker ? undefined : async () => {
       assert(selections.length, "Unexpected folder picker request");
@@ -437,6 +464,81 @@ try {
   await click(".delivery-actions button");
   await waitFor(dom("#delivery-list") + "?.hidden", "stop the delivery");
   await click("#delivery-close");
+
+  await click(treeFile("media.md"));
+  await waitFor(shown("External media"), "external media fixture");
+  const suppressed = "!document.querySelector('.document-embed,.document-link-preview,.document iframe,.document-image img')";
+  assert(await cdp.eval(suppressed));
+  assert.deepEqual(requests, []);
+  const previews = async (on) => {
+    await click("#settings-toggle");
+    await waitFor("!document.querySelector('#settings').hidden", "preview settings");
+    assert.equal(await cdp.eval(dom("#settings-external") + ".checked"), !on);
+    await click("#settings-external");
+    await click("#settings-apply");
+    await waitFor(dom("#settings-status") + "?.textContent === '適用済み'", "apply external previews");
+    await click("#settings-back");
+  };
+  await previews(true);
+  const cardsReady = "document.querySelector('.document-link-preview img')?.naturalWidth === 1"
+    + " && document.querySelector('.document-image img')?.naturalWidth === 1";
+  await waitFor(cardsReady, "preview card, thumbnail and external image");
+  assert.equal(await cdp.eval(dom(".document-link-title") + ".textContent"), "<b>Test</b>");
+  assert.equal(await cdp.eval(dom(".document-link-site") + ".textContent"), "Example · sample.example.org");
+  assert(await cdp.eval(dom('a[href$="/plain"]') + ".textContent === 'No metadata'"));
+  assert.equal(await cdp.eval("document.querySelectorAll('.document-post').length"), 2);
+  assert.equal(requests.filter((p) => ["/inline", "/code", "/fenced", "/lazy"].includes(p)).length, 0);
+  const player = ".document-video iframe";
+  await cdp.eval(dom(".document-video") + ".scrollIntoView({block:'center'})");
+  await waitFor(dom(player) + "?.src.includes('start=42')", "safe YouTube embed");
+  assert(await cdp.eval(dom(player) + ".allowFullscreen && !" + dom(player) + ".hasAttribute('onload') && !window.injection"
+    + " && !" + dom(player) + ".src.includes('autoplay') && " + dom(player) + ".referrerPolicy==='strict-origin-when-cross-origin'"));
+  await cdp.eval("document.querySelectorAll('.document-post')[1].scrollIntoView({block:'center'})");
+  await waitFor(dom('iframe[src^="https://embed.bsky.app/embed/did:plc:"]') + " !== null", "Bluesky post frame");
+  await waitFor(dom('iframe[src^="https://platform.twitter.com/embed/"]') + "?.src.includes('dnt=true')", "quoted X frame");
+  assert.equal(await cdp.eval("document.querySelectorAll('.document iframe').length"), 3);
+  assert(!requests.includes("/lazy"));
+  await cdp.eval(dom('a[href$="/lazy"]') + ".scrollIntoView()");
+  await until(() => requests.includes("/lazy"), "offscreen links wait until visible");
+  await click("#show-source");
+  await waitFor(shown("autoplay=1") + " && " + suppressed, "source did not alter the iframe");
+  await click("#show-editor");
+  await waitFor(content("External media") + " && " + suppressed, "editor is plain Markdown");
+  await click("#show-rendered");
+  await waitFor(cardsReady, "return to rendered");
+  const externalTab = await openDelivery();
+  try {
+    await until(() => externalTab.eval(cardsReady), "same cards in HTTP Delivery");
+    await externalTab.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 780, deviceScaleFactor: 1, mobile: false });
+    await externalTab.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    assert(await externalTab.eval("matchMedia('(prefers-color-scheme: dark)').matches"
+      + " && getComputedStyle(document.documentElement).backgroundColor === 'rgb(25, 27, 35)'"
+      + " && document.documentElement.scrollWidth <= innerWidth"
+      + " && [...document.querySelectorAll('.document-embed')].every(node => node.scrollWidth <= node.clientWidth)"));
+    await externalTab.send("Emulation.clearDeviceMetricsOverride");
+    await externalTab.send("Emulation.setEmulatedMedia", { features: [] });
+    await externalTab.eval(dom(".document-video") + ".scrollIntoView({block:'center'})");
+    await until(() => externalTab.eval(dom(player) + "?.allowFullscreen"), "YouTube in HTTP Delivery");
+    await cdp.send("Page.bringToFront");
+    await previews(false);
+    await waitFor(suppressed, "disabling returns to links");
+    await until(() => externalTab.eval(suppressed), "disable in the existing Delivery tab");
+    await previews(true);
+    await externalTab.send("Page.bringToFront");
+    await until(() => externalTab.eval(dom(".document-video") + " !== null"), "reenable preview in existing Delivery");
+    await externalTab.eval(dom(".document-video") + ".scrollIntoView({block:'center'})");
+    await until(() => externalTab.eval(dom(player) + "?.allowFullscreen"), "reenable with a visible player");
+    await cdp.send("Page.bringToFront");
+    await click("#reader-http");
+    await click(".delivery-actions button");
+    await until(() => externalTab.eval(suppressed), "Delivery stop removes embeds");
+    await click("#delivery-close");
+    await previews(false);
+  } finally { externalTab.socket.close(); }
+  assert.equal(await readFile(path.join(repo, "media.md"), "utf8"), example);
+  await click(treeFile("README.md"));
+  await waitFor(shown("設計メモ"), "return to local document");
+  console.log("PASS: external previews, lazy loading, sanitized embeds, original text and live revocation (simulated, offline Chrome)");
 
   await click("#settings-toggle");
   await waitFor(dom("#settings") + "?.hidden === false", "the settings page");

@@ -29,9 +29,30 @@ Open the loopback URL printed in your terminal. Choose **フォルダーを開�
 
 In Rendered Markdown, an absolute path or a path starting with `~/` can open a file in a folder you have already opened or one of its linked worktrees. On Windows, use a drive letter for absolute paths. A link such as `/docs/guide.md` can also refer to the current worktree's root. Use `#heading` to jump to a heading in the destination document. For a folder outside the current session, File Reader keeps the current document open and prompts you to use **フォルダーを開く…**.
 
+## External previews in Markdown
+
+**Off by default.** Open the gear in the header, enable **表示 → 外部コンテンツのプレビュー**, then select **適用**. The setting applies across folders and Markdown deliveries, and persists across restarts.
+
+In Rendered, put a URL or Markdown link in its own paragraph, with blank lines around it. Previews load as you scroll near them.
+
+```md
+[File Reader](https://github.com/freedombuild-official/file-reader)
+
+https://youtu.be/M7lc1UVf-VE?t=43s
+```
+
+- Pages and social profiles with Open Graph metadata become cards linked to the original page.
+- X (Twitter) `/status/ID` and Bluesky `/profile/handle-or-DID/post/ID` links show the post and its original link. Post links in Markdown quotes and the services' `blockquote` embeds also work.
+- YouTube supports `watch?v=`, `youtu.be`, `/shorts/`, `/live/`, `/embed/` and supported video `iframe` markup. Start times include `t=43s`, `t=1m2s`, `start=43` and `#t=43`. Press play to start. Use the player for pause, seeking, volume and fullscreen. Exit fullscreen with the same button or Escape. Browser and provider restrictions can affect these controls.
+- HTTPS image URLs, Markdown images and HTML `img` and `figure` are supported. Ordinary links in prose and code keep their usual appearance. Source, Editor and the saved text stay unchanged.
+
+**Privacy.** Enabling previews can disclose your IP address, destination paths and query strings, post or video identifiers and other request data to external sites and services. Disable previews before opening documents with private links or access tokens. File Reader does not send the document text, local file paths or Reader session credentials to external sites. YouTube receives the local page origin, including host and port, for playback. Embedded services are subject to their own privacy policies and the browser's cookie controls.
+
+The local server checks public HTTPS destinations, including redirects, and uses the standard port for cards and images. Thumbnails are limited to 1 MiB and external images to 8 MiB. Results are cached temporarily in memory. The document remains readable offline or after a failed request. Use the original link if a post or video is unavailable. Turning previews off removes embeds from open delivery tabs as well and stops automatic access to external links.
+
 ## HTTP Delivery
 
-The arrow in the document toolbar opens the saved file in another local browser tab. Rendered Markdown includes local images. Rendered HTML runs in an isolated, read-only frame. Delivery from Source serves the original text.
+The arrow in the document toolbar opens the saved file in another local browser tab. Rendered Markdown includes local images and any enabled external previews. Rendered HTML runs in an isolated, read-only frame. Delivery from Source serves the original text.
 
 Use the globe icon above the tree to see expiration times, reopen a delivery or stop it. The server supports up to five active deliveries of up to 64 MiB each. HTML execution and Markdown rendering support up to 4 MiB. Larger Markdown files open as plain text. A delivery expires after five minutes, when you stop it or when its source file changes.
 

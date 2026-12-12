@@ -385,9 +385,9 @@ test("saved HTML and its local assets run on a separate, read-only, revocable or
 test("settings require the Reader session and are restored at a new port", async () => {
   const defaults = await query<ObjectBody>("/api/settings");
   assert.deepEqual(defaults, { textSize: "standard", format: "rendered", treeFilter: "all",
-    showIgnored: false, showFrontmatter: false, showOutline: true });
+    showIgnored: false, showFrontmatter: false, showOutline: true, externalPreviews: false });
   const settings = { textSize: "larger", format: "source", treeFilter: "changed",
-    showIgnored: true, showFrontmatter: true, showOutline: false };
+    showIgnored: true, showFrontmatter: true, showOutline: false, externalPreviews: false };
   await requires(await fetch(app.origin + "/api/settings"), 401, "reader_session");
   await requires(await request("/api/settings", settings, { Origin: "https://unrelated.example" }), 403, "reader_origin");
   await requires(await request("/api/settings", { ...settings, textSize: "invalid" }), 400, "reader_settings");
@@ -473,4 +473,84 @@ test("Windows handle and path identity comparison tolerates the missing path vol
   assert(samePathAndHandleIdentity({ dev: 0n, ino: 42n }, opened, { platform: "win32", rootIdentity: disk }));
   assert(!samePathAndHandleIdentity({ dev: 0n, ino: 43n }, opened, { platform: "win32", rootIdentity: disk }));
   assert(!samePathAndHandleIdentity({ dev: 0n, ino: 42n }, opened, { platform: "win32", rootIdentity: { ...disk, dev: 22n } }));
+});
+
+test("old settings retain their values without enabling previews", async () => {
+  const file = path.join(scratch, "legacy.json");
+  const old = { textSize: "large", format: "source", treeFilter: "all",
+    showIgnored: true, showFrontmatter: true, showOutline: false };
+  await writeFile(file, JSON.stringify(old));
+  const other = await startFileReader(0, { settingsFile: file });
+  try {
+    const session = (await fetch(other.origin)).headers.get("set-cookie")!.split(";")[0];
+    assert.deepEqual(await (await fetch(other.origin + "/api/settings", { headers: { Cookie: session } })).json(),
+      { ...old, externalPreviews: false });
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), old);
+  } finally { await other.close(); }
+});
+
+test("external previews require opt-in, same-origin authentication and a live matching Delivery reference", async () => {
+  const route = "/api/external-preview";
+  const data = { kind: "embed", reference: "https://www.youtube.com/watch?v=M7lc1UVf-VE" };
+  const settings = await query<ObjectBody>("/api/settings");
+  await requires(await request(route, data), 403, "preview_disabled");
+  await requires(await request(route, data, { Origin: "https://unrelated.example" }), 403, "reader_origin");
+  await requires(await request(route, data, { Cookie: "" }), 401, "reader_session");
+  await requires(await request(route, data, { "X-File-Reader-Request": "" }), 403, "reader_origin");
+  await requires(await request("/api/settings", { ...settings, externalPreviews: "true" }), 400, "reader_settings");
+  const label = "external.md";
+  await writeFile(path.join(plain, label), "# saved\n\nhttps://youtu.be/M7lc1UVf-VE\n\n~~~\nhttps://x.com/demo/status/1\n~~~");
+  const item = await post<Delivery>("/api/delivery", { ...current, path: label, format: "rendered" });
+  const { address, headers } = await deliverySession(item);
+  const deliveryUrl = (query: Record<string, string>) => url("/_reader/external-preview", query, address.href);
+  const authorized = { headers: { ...headers, "X-File-Reader-Request": "1" } };
+  await requires(await fetch(deliveryUrl(data), authorized), 403, "preview_disabled");
+  await post("/api/settings", { ...settings, externalPreviews: true });
+  try {
+    assert.deepEqual(await post(route, data), { preview: {} });
+    for (const origin of [app.origin, address]) {
+      const doc = await fetch(origin, { headers: origin === app.origin ? { Cookie: cookie } : headers });
+      const csp = doc.headers.get("content-security-policy")!;
+      assert.match(csp, /script-src 'self';/);
+      assert.match(csp, /connect-src 'self';/);
+      assert.match(csp, /img-src 'self' data:;/);
+      assert.match(csp, /https:\/\/www\.youtube-nocookie\.com\/embed\//);
+      assert.match(doc.headers.get("permissions-policy")!, /fullscreen=\(self "https:\/\/www\.youtube-nocookie\.com"\)/);
+      assert.equal(doc.headers.get("referrer-policy"), "no-referrer");
+    }
+    assert.deepEqual(await (await fetch(deliveryUrl(data), authorized)).json(), { preview: {} });
+    await requires(await fetch(deliveryUrl(data), { headers }), 403, "reader_origin");
+    await requires(await fetch(deliveryUrl({ ...data, kind: "image" }), authorized), 404);
+    await requires(await fetch(deliveryUrl({ ...data, reference: "https://x.com/demo/status/1" }), authorized), 404);
+    await requires(await fetch(deliveryUrl({ ...data, reference: "https://not-present.example/" }), authorized), 404);
+    await writeFile(path.join(plain, label), "changed");
+    await requires(await fetch(deliveryUrl(data), authorized), 410, "reader_delivery_expired");
+  } finally { await post("/api/settings", settings); }
+});
+
+test("Delivery rejects previews at the five minute deadline and closes live updates on changes", async (t) => {
+  const label = "watched.md";
+  await writeFile(path.join(plain, label), "https://youtu.be/M7lc1UVf-VE");
+  const open = () => post<Delivery>("/api/delivery", { ...current, path: label, format: "rendered" });
+  const item = await open();
+  const { address, headers } = await deliverySession(item);
+  const deadline = t.mock.method(Date, "now", () => item.expiresAt);
+  try {
+    const target = url("/_reader/external-preview", {
+      kind: "embed", reference: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    }, address.href);
+    await requires(await fetch(target, { headers: { ...headers, "X-File-Reader-Request": "1" } }),
+      410, "reader_delivery_expired");
+  } finally { deadline.mock.restore(); }
+
+  const live = await deliverySession(await open());
+  const signal = AbortSignal.timeout(5000);
+  const updates = await fetch(new URL("/_reader/preview-status", live.address), { headers: live.headers, signal });
+  assert.equal(updates.status, 200);
+  const reader = updates.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /data: false/);
+  await writeFile(path.join(plain, label), "replaced");
+  const closed = await reader.read().then(({ done }) => done, () => !signal.aborted);
+  assert(closed && !signal.aborted);
+  assert.deepEqual((await query<{ deliveries: Delivery[] }>("/api/delivery")).deliveries, []);
 });

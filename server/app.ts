@@ -3,13 +3,15 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import { Deliveries } from "./delivery.js";
+import { ExternalPreviews, frameSources } from "./externalPreview.js";
+import type { Transport } from "./publicHttps.js";
 import { Editor } from "./editor.js";
 import { HttpError, missing } from "./errors.js";
 import { listFiles, mediaContent, readDocument, textLimit } from "./files.js";
 import { chooseNativeFolder } from "./folderPicker.js";
 import { Folders } from "./folders.js";
 import { GitHistory, workingChanges } from "./git.js";
-import { closeServer, commonHeaders, cookieMatches, json, listen, loopback, requestURL, sendBytes, sendFailure } from "./http.js";
+import { allowPlayer, closeServer, commonHeaders, cookieMatches, json, listen, loopback, requestURL, sendBytes, sendFailure } from "./http.js";
 import { normalizeRelativePath } from "./pathGuard.js";
 import { HtmlPreviews } from "./preview.js";
 import { locationToReveal, revealLocation } from "./reveal.js";
@@ -18,7 +20,7 @@ import type { TargetRequest } from "./types.js";
 
 const webRoot = new URL("../../web/", import.meta.url);
 const assets = new Set([
-  "app.css", "app.js", "shared.js", "reader-render.js", "reader-media.js", "reader-diff.js",
+  "app.css", "app.js", "reader-markdown.js", "shared.js", "reader-render.js", "reader-media.js", "reader-diff.js",
   "reader-diff-overview.js", "reader-history.js", "reader-editor.js", "reader-run.js",
   "reader-tree-tooltip.js", "reader-codemirror.js", "reader-document.css", "reader-editor.css", "markdown-it.js",
   "reader-delivery.js", "reader-settings.js", "reader-tree-pins.js", "reader-menu.js",
@@ -57,13 +59,14 @@ function target(values: Record<string, unknown>): TargetRequest {
 
 type StartOptions = {
   settingsFile?: string;
+  transport?: Transport;
   showLocation?: typeof revealLocation;
   pickFolder?: typeof chooseNativeFolder;
 };
 
 export async function startFileReader(port = 0, {
   settingsFile = fileURLToPath(new URL("../../.state/settings.json", import.meta.url)),
-  showLocation = revealLocation, pickFolder = chooseNativeFolder,
+  showLocation = revealLocation, pickFolder = chooseNativeFolder, transport,
 }: StartOptions = {}) {
   const styleNonce = randomBytes(18).toString("base64");
   const token = randomBytes(32).toString("base64url");
@@ -72,7 +75,8 @@ export async function startFileReader(port = 0, {
   const editor = new Editor();
   const history = new GitHistory();
   const settings = await Settings.load(settingsFile);
-  const deliveries = new Deliveries();
+  const external = new ExternalPreviews(settings.get().externalPreviews, transport);
+  const deliveries = new Deliveries(external);
   const lifetime = new AbortController();
   let pickingFolder = false;
   let origin: string;
@@ -154,7 +158,16 @@ export async function startFileReader(port = 0, {
     }
     if (route === "/api/checkout") { json(response, await folders.select(target(data))); return; }
     if (route === "/api/reader-link") { json(response, await folders.resolveLink(target(data), data.path)); return; }
-    if (route === "/api/settings") { json(response, await settings.update(data)); return; }
+    if (route === "/api/settings") {
+      const updated = await settings.update(data);
+      external.setEnabled(updated.externalPreviews);
+      json(response, updated);
+      return;
+    }
+    if (route === "/api/external-preview") {
+      json(response, { preview: await external.read(data.kind, data.reference, response) });
+      return;
+    }
     if (route === "/api/delivery-stop") {
       if (data.all === true) { await deliveries.stopAll(); json(response, { stopped: true }); }
       else json(response, { stopped: await deliveries.stop(string(data.id)) });
@@ -205,13 +218,14 @@ export async function startFileReader(port = 0, {
     response.setHeader("Content-Security-Policy", [
       "default-src 'none'", "script-src 'self'", "style-src 'self' 'nonce-" + styleNonce + "'",
       "connect-src 'self'", "img-src 'self' data:", "media-src 'self' blob:", "font-src 'self' data:",
-      "frame-src 'self' http://127.0.0.1:*", "frame-ancestors 'none'", "form-action 'self'",
+      "frame-src 'self' http://127.0.0.1:* " + frameSources, "frame-ancestors 'none'", "form-action 'self'",
       "object-src 'none'", "base-uri 'none'",
     ].join("; "));
     try {
       const url = requestURL(request, origin);
       if (url.pathname === "/" && request.method === "GET") {
         if (request.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "起動先を直接開いてください。");
+        allowPlayer(response);
         response.setHeader("Set-Cookie", cookie + "=" + token + "; Path=/; HttpOnly; SameSite=Strict");
         sendBytes(request, response, "text/html; charset=utf-8", home);
       } else if (url.pathname.startsWith("/api/")) {
@@ -240,6 +254,7 @@ export async function startFileReader(port = 0, {
     origin,
     close: async () => {
       lifetime.abort();
+      external.setEnabled(false);
       await Promise.all([closeServer(server), previews.close(), deliveries.close()]);
     },
   };

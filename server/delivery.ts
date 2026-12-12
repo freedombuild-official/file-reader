@@ -3,9 +3,11 @@ import type { BigIntStats } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { deliveryReferences } from "./deliveryReferences.js";
+import { ExternalPreviews, frameSources } from "./externalPreview.js";
 import { HttpError, missing } from "./errors.js";
 import { mediaContent, mediaLimit, mediaType, playableMedia, textLimit, utf8 } from "./files.js";
-import { closeServer, commonHeaders, cookieMatches, json, listen, loopback, requestURL, sendBytes, sendFailure, tokenMatches } from "./http.js";
+import { allowPlayer, closeServer, commonHeaders, cookieMatches, json, listen, loopback, requestURL, sendBytes, sendFailure, tokenMatches } from "./http.js";
 import { normalizeRelativePath, readGuardedRepoFile, resolveRepoPath, sameIdentity } from "./pathGuard.js";
 import { HtmlPreviews } from "./preview.js";
 import type { ReaderSettings } from "./settings.js";
@@ -15,7 +17,7 @@ const lifetime = 5 * 60_000;
 const capability = "/_file-reader-delivery/";
 const mediaPolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox";
 const rendererAssets = new Set([
-  "delivery-page.js", "reader-document.css", "reader-render.js",
+  "delivery-page.js", "reader-markdown.js", "reader-document.css", "reader-render.js",
   "reader-diff.js", "reader-media.js", "markdown-it.js", "shared.js",
 ]);
 const webRoot = new URL("../../web/", import.meta.url);
@@ -37,6 +39,8 @@ export class Deliveries {
   private pending = 0;
   private closed = false;
 
+  constructor(private readonly external: ExternalPreviews) {}
+
   async start(repo: RepositoryConfig, relative: string, label: string, settings: ReaderSettings, format: unknown) {
     if (format !== "source" && format !== "rendered") throw new HttpError(400, "配信する表示形式を確認してください。");
     if (this.closed) throw expired();
@@ -57,7 +61,7 @@ export class Deliveries {
       throw new HttpError(415, "このファイル形式は配信できません。", "reader_delivery_type");
     }
     const markdown = !type && format === "rendered" && /^\.(?:md|markdown|mdown|mkdn)$/.test(extension)
-      && initial.bytes.length <= textLimit;
+      && initial.bytes.length <= textLimit ? initial.bytes : null;
     const snapshot = initial.stat;
     const id = randomBytes(16).toString("hex");
     const secret = randomBytes(24).toString("base64url");
@@ -66,9 +70,13 @@ export class Deliveries {
     let cookie = "";
     let previews: HtmlPreviews | undefined;
     let htmlURL = "";
+    let references: Set<string> | undefined;
+    let closed = false;
+    let monitor: NodeJS.Timeout | undefined;
+    let watchers = 0;
 
     async function check() {
-      if (Date.now() >= expiresAt) throw expired();
+      if (closed || Date.now() >= expiresAt) throw expired();
       try {
         const resolved = await resolveRepoPath(repo, relative);
         if (!versionMatches(await lstat(resolved.realPath, { bigint: true }), snapshot)) throw expired();
@@ -114,8 +122,10 @@ export class Deliveries {
               + '<iframe title="HTML" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" src="' + htmlURL + '"></iframe>',
             ));
           } else if (markdown) {
+            allowPlayer(response);
             response.setHeader("Content-Security-Policy",
-              "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+              "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+              + "frame-src " + frameSources + "; frame-ancestors 'none'; base-uri 'none'");
             sendBytes(request, response, "text/html; charset=utf-8", Buffer.from(
               '<!doctype html><html lang="ja" data-text-size="' + settings.textSize + '"><meta charset="utf-8">'
               + '<meta name="viewport" content="width=device-width, initial-scale=1"><title>HTTP Delivery</title>'
@@ -131,6 +141,35 @@ export class Deliveries {
         if (!markdown) throw missing();
         if (url.pathname === "/_reader/source") {
           json(response, { path: relative, source: utf8(await documentBytes()), showFrontmatter: settings.showFrontmatter });
+          return;
+        }
+        if (url.pathname === "/_reader/preview-status" && request.method === "GET") {
+          // Notify other origins of a setting change. Closing this connection also revokes live embeds.
+          this.external.watch(response);
+          watchers++;
+          monitor ??= setInterval(() => {
+            void check().catch(() => this.stop(id));
+          }, 1000).unref();
+          response.once("close", () => {
+            if (!--watchers) { clearInterval(monitor); monitor = undefined; }
+          });
+          return;
+        }
+        if (url.pathname === "/_reader/external-preview" && request.method === "GET") {
+          if (request.headers["x-file-reader-request"] !== "1"
+              || (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {
+            throw new HttpError(403, "配信元を確認してください。", "reader_origin");
+          }
+          const kind = url.searchParams.get("kind");
+          const reference = url.searchParams.get("reference");
+          if (!kind || !reference || url.searchParams.size !== 2 || reference.length > 4096 || !["link", "image", "embed"].includes(kind)) {
+            throw new HttpError(400, "参照を確認してください。", "preview_request");
+          }
+          references ??= deliveryReferences(utf8(markdown)!);
+          if (!references.has(kind + " " + reference)) throw missing();
+          const preview = await this.external.read(kind, reference, response);
+          await check();
+          json(response, { preview });
           return;
         }
         if (url.pathname === "/_reader/resource") {
@@ -163,7 +202,11 @@ export class Deliveries {
     const port = await listen(server);
     origin = "http://" + loopback + ":" + port;
     cookie = "file_reader_delivery_" + port;
-    async function close() { await Promise.all([closeServer(server), previews?.close()]); }
+    async function close() {
+      closed = true;
+      clearInterval(monitor);
+      await Promise.all([closeServer(server), previews?.close()]);
+    }
     try {
       if (html) {
         previews = new HtmlPreviews(origin, check);

@@ -1,50 +1,10 @@
-import MarkdownIt from "./markdown-it.js";
 import { element, button } from "./shared.js";
 import { changeDescription, changeRanges, deletionDescription, locateChange } from "./reader-diff.js";
-import { externalLink, mediaImage, webURL } from "./reader-media.js";
+import { externalLink, mediaImage, renderEmbed, renderLinkPreview } from "./reader-media.js";
+import { findEmbed, frontmatterEnd, imageURL, logicalLines, markdownTokens, standaloneImageURL,
+  standaloneLink, webURL } from "./reader-markdown.js";
 
-const parser = MarkdownIt({ html: true, linkify: false, maxNesting: 64 });
-const rubyAnnotation = /<ruby>([^<>\r\n]+)<rt>([^<>\r\n]+)<\/rt><\/ruby>/iy;
-// Delivery authorizes a resource by the reference in the captured source.
-parser.normalizeLink = (value) => value;
-parser.block.ruler.before("html_block", "reader_media", readMediaBlock, {
-  alt: ["paragraph", "reference", "blockquote"],
-});
-parser.inline.ruler.before("html_inline", "reader_ruby", readRuby);
-parser.core.ruler.before("inline", "task_list_items", parseTaskListItems);
-
-// Recognize a complete text-only annotation without importing document HTML.
-function readRuby(state, silent) {
-  rubyAnnotation.lastIndex = state.pos;
-  const annotation = rubyAnnotation.exec(state.src);
-  if (!annotation || rubyAnnotation.lastIndex > state.posMax) return false;
-  if (!silent) {
-    const [base, reading] = annotation.slice(1).map((text) =>
-      text.replace(/&[#\da-z]+;/gi, state.md.utils.unescapeAll));
-    const token = state.push("reader_ruby", "ruby", 0);
-    token.content = base;
-    token.meta = { reading };
-  }
-  state.pos = rubyAnnotation.lastIndex;
-  return true;
-}
-
-export function logicalLines(source) {
-  if (!source) return [];
-  const lines = source.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
-  if (/(?:\r\n|\r|\n)$/.test(source)) lines.pop();
-  return lines;
-}
-
-function frontmatterEnd(lines) {
-  const opener = lines[0]?.trimEnd();
-  if (opener !== "---" && opener !== "+++") return 0;
-  for (let index = 1; index < lines.length; index++) {
-    const line = lines[index].trimEnd();
-    if (line === opener || (opener === "---" && line === "...")) return index + 1;
-  }
-  return 0;
-}
+export { logicalLines, parseTaskListItems } from "./reader-markdown.js";
 
 function renderCodeContent(lines, start, track) {
   const code = element("code");
@@ -140,8 +100,9 @@ function linkElement(value, context, title) {
 
 function imageNode(src, alt, title, context, href) {
   const resolved = src && resolveLink(src, context.path);
-  if (context.media && resolved?.path) {
-    return mediaImage({ alt, title, path: resolved.path, open: context.open,
+  const url = context.media?.readExternal && imageURL(src);
+  if (context.media && (url || resolved?.path)) {
+    return mediaImage({ alt, title, url, path: resolved?.path, open: context.open,
       link: href && linkElement(href, context) }, context.media);
   }
   const label = element("span", "document-image-label", alt ? "画像 「" + alt + "」" : "画像");
@@ -242,51 +203,34 @@ function appendInline(target, tokens, context, lineBreaks) {
   }
 }
 
-function standaloneMedia({ content, children }, context) {
-  if (!context.media || content.length > 32768 || content.includes("\n")) return null;
-  const text = content.trim();
-  let href = /^https?:\/\/[^\s<>]+$/i.test(text) ? text : null;
+function standaloneMedia(inline, context, posts) {
+  if (!context.media) return null;
+  const { content, children } = inline;
+  let href = standaloneLink(inline);
   let label = "";
-  if (children[0]?.type === "link_open" && children.at(-1)?.type === "link_close" &&
-    !children.slice(1, -1).some((token) => ["link_open", "image", "html_inline"].includes(token.type))) {
-    href = children[0].attrGet("href");
-    label = inlineText(children.slice(1, -1));
-  } else if (/^<a(?:\s|>)/i.test(text)) {
-    const anchor = singleHTMLElement(text);
+  if (href && children[0]?.type === "link_open") label = inlineText(children.slice(1, -1));
+  else if (!href && !content.includes("\n") && /^<a(?:\s|>)/i.test(content.trim())) {
+    const anchor = singleHTMLElement(content.trim());
     if (anchor?.localName !== "a" || anchor.querySelector("img")) return null;
     href = anchor.getAttribute("href");
     label = anchor.textContent.trim();
   }
   const target = href && webURL(href);
   if (!target) return null;
+  if (context.media.readExternal) {
+    const embed = findEmbed(target.href);
+    if (embed && !posts?.has(embed.href)) {
+      if (embed.kind === "post") posts?.add(embed.href);
+      return renderEmbed(embed, label, context.media);
+    }
+    if (!embed && standaloneImageURL(target.href)) {
+      return mediaImage({ alt: label || "外部画像", url: target, link: externalLink(target) }, context.media);
+    }
+    if (!embed) return renderLinkPreview(target, label, context.media);
+  }
   const paragraph = element("p");
   paragraph.append(externalLink(target, label || target.href));
   return paragraph;
-}
-
-// Keep the Reader's bounded media blocks intact even when they contain blank
-// lines, or when another Markdown block immediately follows their closing tag.
-function readMediaBlock(state, start, end, silent) {
-  if (!state.env.media || state.sCount[start] - state.blkIndent >= 4) return false;
-  const at = (line) => state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line]);
-  const match = /^<(figure)(?=[\s/>])/i.exec(at(start));
-  if (!match) return false;
-  const closing = new RegExp("</" + match[1] + "\\s*>\\s*$", "i");
-  let size = 0;
-  for (let line = start; line < Math.min(end, start + 64); line++) {
-    if (!state.isEmpty(line) && state.sCount[line] < state.blkIndent) break;
-    size += state.eMarks[line] - state.bMarks[line] + 1;
-    if (size > 32768) break;
-    if (!closing.test(at(line))) continue;
-    if (!silent) {
-      const token = state.push("reader_media", "", 0);
-      token.content = state.getLines(start, line + 1, state.blkIndent, true);
-      token.map = [start, line + 1];
-      state.line = line + 1;
-    }
-    return true;
-  }
-  return false;
 }
 
 function renderMediaBlock(html, context) {
@@ -305,6 +249,21 @@ function renderMediaBlock(html, context) {
       if (child.localName === "figcaption") figure.append(element("figcaption", "", child.textContent));
     }
     return figure.querySelector(".document-image, .document-image-label") ? figure : null;
+  }
+  if (html?.localName === "iframe") {
+    const embed = findEmbed(html.getAttribute("src"));
+    if (embed?.kind !== "video") return null;
+    return renderEmbed(embed, html.getAttribute("title"), context.media);
+  }
+  if (html?.localName === "blockquote" &&
+    ["twitter-tweet", "bluesky-embed", "bluesky-post"].some((name) => html.classList.contains(name))) {
+    const embed = Array.from(html.querySelectorAll("a[href]")).reverse()
+      .map((link) => findEmbed(link.getAttribute("href"))).find((value) => value?.kind === "post");
+    if (!embed) return null;
+    const quote = element("blockquote");
+    if (html.textContent.trim()) quote.append(element("p", "", html.textContent.trim()));
+    quote.append(renderEmbed(embed, "", context.media));
+    return quote;
   }
   return null;
 }
@@ -464,28 +423,12 @@ const blockTags = {
   table_open: "table", thead_open: "thead", tbody_open: "tbody", tr_open: "tr", th_open: "th", td_open: "td",
 };
 
-export function parseTaskListItems({ tokens, Token }) {
-  for (let index = 2; index < tokens.length; index++) {
-    const token = tokens[index];
-    const item = tokens[index - 2];
-    if (token.type !== "inline" || tokens[index - 1].type !== "paragraph_open" ||
-      item.type !== "list_item_open") continue;
-    const task = /^\[([ xX])\][ \t]+/.exec(token.content);
-    if (!task) continue;
-    const checkbox = new Token("task_checkbox", "input", 0);
-    checkbox.meta = { checked: task[1] !== " " };
-    item.attrJoin("class", "task-list-item");
-    token.content = token.content.slice(task[0].length);
-    token.children.push(checkbox);
-  }
-}
-
 function renderTextBlock(token, inline, frame, context, start, end) {
   const heading = token.type === "heading_open";
   const tag = token.hidden ? "span" : token.tag;
   const task = inline.children[0]?.type === "task_checkbox";
   const media = !heading && !task && (frame.posts || frame.node === context.article)
-    && standaloneMedia(inline, context);
+    && standaloneMedia(inline, context, frame.posts);
   if (media) {
     frame.node.append(media);
     context.track?.(media, start, end);
@@ -516,6 +459,15 @@ function renderTextBlock(token, inline, frame, context, start, end) {
       context.track(text, start + index, last, [lineBreaks[index - 1], lineBreaks[index]]);
     }
   } else context.track?.(text, start, end);
+  if (!heading && frame.posts && context.media?.readExternal) {
+    for (const link of text.querySelectorAll("a[href]")) {
+      if (link.closest("code")) continue;
+      const post = findEmbed(link.href);
+      if (post?.kind !== "post" || frame.posts.has(post.href)) continue;
+      frame.posts.add(post.href);
+      frame.node.append(renderEmbed(post, "", context.media));
+    }
+  }
 }
 
 function renderTokens(tokens, offset, context) {
@@ -554,7 +506,7 @@ function renderTokens(tokens, offset, context) {
       } else parent.append(node);
       if (tag === "tr") context.track?.(node, start, parent.tagName === "THEAD" ? end + 1 : end);
       if (tag === "li" && tokens[index + 1]?.type === "list_item_close") context.track?.(node, start);
-      frames.push({ node });
+      frames.push({ node, posts: tag === "blockquote" ? new Set() : null });
     } else if (token.nesting === -1) frames.pop();
   }
 }
@@ -585,7 +537,7 @@ export function markdown(source, path, open, { diff = null, showFrontmatter = fa
     article.append(header);
   }
   const body = lines.slice(bodyStart);
-  if (body.length) renderTokens(parser.parse(body.join("\n") + "\n", { media: Boolean(media) }), bodyStart, context);
+  if (body.length) renderTokens(markdownTokens(body, Boolean(media)), bodyStart, context);
   if (track) markRenderedChanges(article, rows, diff, lines.length, showFrontmatter ? 0 : bodyStart, signal);
   if (lines.length < allLines.length) {
     const notice = "Rendered は先頭10,000行まで表示しています。" + (sourceHint ? "Source で続きを確認できます。" : "");

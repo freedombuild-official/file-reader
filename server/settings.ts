@@ -10,6 +10,7 @@ const defaults = {
   showIgnored: false,
   showFrontmatter: false,
   showOutline: true,
+  externalPreviews: false,
 } satisfies ReaderSettings;
 
 export type ReaderSettings = {
@@ -19,16 +20,18 @@ export type ReaderSettings = {
   showIgnored: boolean;
   showFrontmatter: boolean;
   showOutline: boolean;
+  externalPreviews: boolean;
 };
 
 function parseSettings(input: unknown): ReaderSettings {
   if (input && typeof input === "object") {
-    const { textSize, format, treeFilter, showIgnored, showFrontmatter, showOutline } = input as Record<string, unknown>;
+    const { textSize, format, treeFilter, showIgnored, showFrontmatter, showOutline, externalPreviews = false } = input as Record<string, unknown>;
     if ((textSize === "standard" || textSize === "large" || textSize === "larger")
         && (format === "rendered" || format === "source")
         && (treeFilter === "all" || treeFilter === "changed")
-        && typeof showIgnored === "boolean" && typeof showFrontmatter === "boolean" && typeof showOutline === "boolean") {
-      return { textSize, format, treeFilter, showIgnored, showFrontmatter, showOutline };
+        && typeof showIgnored === "boolean" && typeof showFrontmatter === "boolean" && typeof showOutline === "boolean"
+        && typeof externalPreviews === "boolean") {
+      return { textSize, format, treeFilter, showIgnored, showFrontmatter, showOutline, externalPreviews };
     }
   }
   throw new HttpError(400, "設定項目の値を確認してください。", "reader_settings");

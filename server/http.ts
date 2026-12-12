@@ -30,6 +30,11 @@ export function commonHeaders(response: ServerResponse) {
   response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
 }
 
+export function allowPlayer(response: ServerResponse) {
+  response.setHeader("Permissions-Policy", response.getHeader("Permissions-Policy")
+    + ', fullscreen=(self "https://www.youtube-nocookie.com")');
+}
+
 export function cookieMatches(request: IncomingMessage, name: string, expected: string) {
   const prefix = name + "=";
   const value = request.headers.cookie?.split(/;\s*/).find((item) => item.startsWith(prefix))?.slice(prefix.length);
